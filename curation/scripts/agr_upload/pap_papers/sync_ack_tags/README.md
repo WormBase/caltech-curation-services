@@ -15,7 +15,9 @@ deleted.
   tag is matched without its note, and a matching tag whose note differs (none, the Perl scripts' `from
   ACKnowledge ...`, or the whole section list written before SCRUM-3873) gets the sync's note, its own entity as the
   author entered it (`<name> ( <curie> )`, the curie alone without a name), by a PATCH that leaves `updated_by` and
-  `date_updated` as they are, so every contributor's tag of an entity carries the same note.
+  `date_updated` as they are, so every contributor's tag of an entity carries the same note. Each `tfp_*` entity
+  the author removed gets a negated entity tag, also when the author emptied the list: an emptied list keeps its
+  negated topic tag (ATP:0000334) as well.
 - **Curator removals**: an author gene or species a curator removed in the paper editor (an `h_pap_gene` /
   `h_pap_species` row with no value at the author entry's `pap_order`) and that is not back in `pap_gene` /
   `pap_species` gets a negated tag of the paper editor source, by that curator on the date of the removal, as long as
