@@ -99,6 +99,18 @@ def test_author_entity_note_is_updated_in_place():
         ("update", 1, LIST_NOTE), ("update", 2, LIST_NOTE)]
 
 
+def test_section_list_note_is_rewritten_to_each_tag_own_entity():
+    """SCRUM-3873: a note that lists the whole section becomes, on every tag, only that tag's entity"""
+    gene2 = dict(GENE, entity="WB:WBGene2")
+    section = "dpy-5 ( WB:WBGene1 )\nunc-1 ( WB:WBGene2 )"
+    exp = [author("WBPerson1", note=LIST_NOTE, **GENE), author("WBPerson1", note="unc-1 ( WB:WBGene2 )", **gene2)]
+    existing = [abc_author(1, "WBPerson1", note=section, **GENE),
+                abc_author(2, "WBPerson1", note=section, **gene2)]
+    actions = diff_author(exp, existing)
+    assert [(a["action"], a["tag"]["topic_entity_tag_id"], a["new_note"]) for a in actions] == [
+        ("update", 1, LIST_NOTE), ("update", 2, "unc-1 ( WB:WBGene2 )")]
+
+
 def test_author_entity_note_matching_gives_no_update():
     assert diff_author([author("WBPerson1", note=LIST_NOTE, **GENE)],
                        [abc_author(1, "WBPerson1", note=LIST_NOTE, **GENE)]) == []

@@ -12,9 +12,10 @@ deleted.
 - **Author tags** (every ACKnowledge submission, final or partial): the entities, "other" answers and data-type
   flags of `afp_*`, as entered, one set per contributor in `afp_contributor` (`unknown_author` if none). Compared tag by tag as well (notes count
   for topic-only tags), so unchanged tags keep their ids and validations; exact duplicates are left alone. An entity
-  tag is matched without its note, and a matching tag whose note differs (none, or the Perl scripts' `from
-  ACKnowledge ...`) gets the sync's note, the entities the author entered, by a PATCH that leaves `updated_by` and
-  `date_updated` as they are, so every contributor's tag of a submission carries the same note.
+  tag is matched without its note, and a matching tag whose note differs (none, the Perl scripts' `from
+  ACKnowledge ...`, or the whole section list written before SCRUM-3873) gets the sync's note, its own entity as the
+  author entered it (`<name> ( <curie> )`, the curie alone without a name), by a PATCH that leaves `updated_by` and
+  `date_updated` as they are, so every contributor's tag of an entity carries the same note.
 - **Curator removals**: an author gene or species a curator removed in the paper editor (an `h_pap_gene` /
   `h_pap_species` row with no value at the author entry's `pap_order`) and that is not back in `pap_gene` /
   `pap_species` gets a negated tag of the paper editor source, by that curator on the date of the removal, as long as

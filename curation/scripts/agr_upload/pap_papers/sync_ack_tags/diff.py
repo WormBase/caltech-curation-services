@@ -59,9 +59,9 @@ def diff_author(expected: List[dict], existing: List[dict], protect: Optional[Se
 
 def _entity_note_updates(expected: List[dict], existing: List[dict]) -> List[dict]:
     """the author entity tags are matched without their note (author_key), so a tag the Perl scripts created keeps
-    its id and validations; its note (none, or e.g. "from ACKnowledge afp_genestudied") is then set to the sync's,
-    the entities the author entered, so every contributor's tag of a submission carries the same note. Every
-    matching copy is updated."""
+    its id and validations; its note (none, the Perl scripts' e.g. "from ACKnowledge afp_genestudied", or the whole
+    section list the sync wrote before SCRUM-3873) is then set to the sync's, the tag's own entity as the author
+    entered it, so every contributor's tag of an entity carries the same note. Every matching copy is updated."""
     notes = {author_key(tag): _note(tag) for tag in expected if tag.get("entity")}
     return [_update_note(ACK_FORM, tag, notes[author_key(tag)])
             for tag in sorted(existing, key=lambda t: t.get("topic_entity_tag_id") or 0)
