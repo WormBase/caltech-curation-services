@@ -1,4 +1,5 @@
 """The ABC API calls of the sync: tag sources, a paper's tags of the synced sources, delete, note update, create."""
+from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
 import requests
@@ -10,6 +11,7 @@ from sync_ack_tags.tags import ALLOWED_CREATE_FIELDS
 REQUEST_TIMEOUT = 300
 BATCH_SIZE = 100
 WB_PERSON_XREF_PREFIX = "WB:WBPerson"
+BATCH_PATH = "/topic_entity_tag/batch"
 
 
 class AbcError(RuntimeError):
@@ -26,6 +28,7 @@ class Abc:
         self.source_ids: Dict[str, int] = {}
         # ABC person curie -> the person's bare WB person id (None: no WB cross reference)
         self.wb_person_ids: Dict[str, Optional[str]] = {}
+        self._has_batch: Optional[bool] = None
 
     def _call(self, method: str, path: str, body=None):
         """one request; on 401 a new token and one retry"""
@@ -118,21 +121,90 @@ class Abc:
     def delete(self, tag_id: int) -> Tuple[str, int, str]:
         return self._status(lambda: self._call("DELETE", f"/topic_entity_tag/{tag_id}"))
 
-    def update_note(self, tag: dict, note: str) -> Tuple[str, int, str]:
-        """only the note changes: updated_by and date_updated are sent as they are, so the PATCH does not stamp the
-        sync's user and today's date on the tag (the ABC still records the change in db_date_updated)"""
-        payload = {"note": note or None, "updated_by": tag.get("updated_by") or tag.get("created_by")}
+    @staticmethod
+    def note_changes(tag: dict, note: str) -> dict:
+        """a note update that keeps updated_by and date_updated: they are sent as the ABC has them (the raw agent
+        id), so the ABC does not stamp the sync's user and today's date on the tag (it still records the change in
+        db_date_updated). The ABC keeps a value sent unchanged only since SCRUM-7036: see audit_fields_kept."""
+        changes = {"note": note or None,
+                   "updated_by": tag.get("abc_updated_by_user_id") or tag.get("updated_by_user_id")
+                   or tag.get("updated_by") or tag.get("created_by")}
         if tag.get("date_updated"):
-            payload["date_updated"] = tag["date_updated"]
+            changes["date_updated"] = tag["date_updated"]
+        return changes
+
+    def update_note(self, tag: dict, note: str) -> Tuple[str, int, str]:
+        payload = self.note_changes(tag, note)
         return self._status(lambda: self._call("PATCH", f"/topic_entity_tag/{tag['topic_entity_tag_id']}", payload))
 
-    def create(self, tag: dict) -> Tuple[str, int, str]:
+    def _create_payload(self, tag: dict) -> dict:
         payload = {k: v for k, v in tag.items() if k != "source_method"}
         unknown = set(payload) - ALLOWED_CREATE_FIELDS
         if unknown:
-            return "error", 0, f"fields the ABC does not accept: {sorted(unknown)}"
+            raise AbcError(f"fields the ABC does not accept: {sorted(unknown)}")
+        payload["tag_source_id"] = self.source_id(tag["source_method"])
+        return payload
+
+    def create(self, tag: dict) -> Tuple[str, int, str]:
         try:
-            payload["tag_source_id"] = self.source_id(tag["source_method"])
+            payload = self._create_payload(tag)
         except (AbcError, requests.RequestException) as exc:
-            return "error", 0, repr(exc)
+            return "error", 0, str(exc)
         return self._status(lambda: self._call("POST", "/topic_entity_tag/", payload))
+
+    def has_batch(self) -> bool:
+        """whether the ABC has the batch endpoint (SCRUM-4141): one transaction and one revalidation per reference
+        instead of one revalidation per change"""
+        if self._has_batch is None:
+            try:
+                response = self._call("GET", "/openapi.json")
+                self._has_batch = response.status_code == 200 and BATCH_PATH in response.json().get("paths", {})
+            except (requests.RequestException, ValueError):
+                self._has_batch = False
+        return self._has_batch
+
+    def batch(self, curie: str, deletes: List[int], updates: List[Tuple[dict, str]],
+              creates: List[dict]) -> Tuple[str, int, str]:
+        """one reference's deletes, note updates and creates in one transaction: all applied or none"""
+        try:
+            body = {"reference_curie": curie, "delete": deletes,
+                    "update": [{"topic_entity_tag_id": tag["topic_entity_tag_id"],
+                                "changes": self.note_changes(tag, note)} for tag, note in updates],
+                    "create": [self._create_payload(tag) for tag in creates]}
+        except (AbcError, requests.RequestException) as exc:
+            return "error", 0, str(exc)
+        return self._status(lambda: self._call("POST", BATCH_PATH, body))
+
+    def audit_fields_kept(self, curie: str, updated: List[dict]) -> List[dict]:
+        """the note-updated tags of a reference whose updated_by or date_updated the ABC did not keep (an ABC without
+        SCRUM-7036 stamps its API user and now over a value sent unchanged)"""
+        now = {tag["topic_entity_tag_id"]: tag for tag in self.tags([curie]).get(curie, [])}
+        stamped = []
+        for tag in updated:
+            current = now.get(tag["topic_entity_tag_id"])
+            if current is None:
+                continue
+            sent = self.note_changes(tag, "")
+            kept_by = (current.get("abc_updated_by_user_id") or current.get("updated_by_user_id")
+                       or current.get("updated_by")) == sent["updated_by"]
+            kept_date = "date_updated" not in sent or _same_time(current.get("date_updated"), sent["date_updated"])
+            if not (kept_by and kept_date):
+                stamped.append(tag)
+        return stamped
+
+    def restore_audit_fields(self, tag: dict) -> Tuple[str, int, str]:
+        """set a stamped tag's updated_by / date_updated back: they now differ from what the ABC has, so it keeps
+        them even without SCRUM-7036"""
+        payload = {k: v for k, v in self.note_changes(tag, "").items() if k != "note"}
+        return self._status(lambda: self._call("PATCH", f"/topic_entity_tag/{tag['topic_entity_tag_id']}", payload))
+
+
+def _same_time(a: Optional[str], b: Optional[str]) -> bool:
+    def parse(value):
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=None) if parsed.tzinfo is None else \
+            parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    try:
+        return parse(a) == parse(b)
+    except (TypeError, ValueError):
+        return a == b

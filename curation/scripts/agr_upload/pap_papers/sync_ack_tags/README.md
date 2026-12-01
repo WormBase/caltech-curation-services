@@ -65,6 +65,18 @@ Report files in `--out-dir`:
 - `summary.txt`: counts per source, topic and action (and per result status)
 - `affected_curies.txt`: the references the actions touch (for review)
 
+## How changes are applied
+
+- When the ABC has the batch endpoint (`POST /topic_entity_tag/batch`, SCRUM-4141, checked in its `openapi.json`),
+  each paper's deletes, note updates and creates go in one request: one transaction and one revalidation of the
+  reference, instead of one revalidation per change. A paper with more than 5,000 changes is split. A batch the ABC
+  refuses with 409 (a create it would merge into an existing tag) is retried change by change. Without the endpoint
+  every change is its own request.
+- A note update sends the tag's `updated_by` and `date_updated` as the ABC has them, so they stay as they are; the
+  ABC keeps a value sent unchanged only since SCRUM-7036. The first paper with a note update is therefore applied
+  alone and its tags read back: if the ABC stamped its API user and today's date instead, the sync sets them back
+  on that paper and applies nothing else (`results.tsv` says why). Deploy SCRUM-7036 and run again.
+
 ## Procedure
 
 1. Dry run; read `summary.txt` and check `actions.tsv` (review the production dry run with the curators).
