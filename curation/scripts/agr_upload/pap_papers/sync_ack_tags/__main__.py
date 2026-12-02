@@ -24,7 +24,7 @@ from sync_ack_tags.author import author_tags
 from sync_ack_tags.caltech import CaltechData
 from sync_ack_tags.constants import ACK_FORM, ACK_PIPELINE, PAPER_EDITOR_SOURCES
 from sync_ack_tags.curator import paper_editor_tags
-from sync_ack_tags.diff import diff_author, diff_paper_editor, diff_pipeline
+from sync_ack_tags.diff import classification_note_updates, diff_author, diff_paper_editor, diff_pipeline
 from sync_ack_tags.pipeline import pipeline_tags, processed_before
 from sync_ack_tags.tags import source_method
 
@@ -63,6 +63,9 @@ def plan_paper(joinkey: str, curie: str, data: CaltechData, existing: List[dict]
         problems += pipeline_problems
         actions += diff_pipeline(expected, [t for t in existing if source_method(t) == ACK_PIPELINE],
                                  protect={topic for topic, _ in pipeline_problems})
+    else:
+        # the ABC-based pipeline's tags are left alone, but for moving their level and score to the note (SCRUM-3873)
+        actions += classification_note_updates([], [t for t in existing if source_method(t) == ACK_PIPELINE])
     expected, author_problems = author_tags(joinkey, curie, data)
     problems += author_problems
     actions += diff_author(expected, [t for t in existing if source_method(t) == ACK_FORM],

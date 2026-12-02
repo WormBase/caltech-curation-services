@@ -3,7 +3,8 @@ from typing import List, Optional, Tuple
 
 from sync_ack_tags.caltech import CaltechData
 from sync_ack_tags.constants import (ACK_PIPELINE, CLASSIFIER_TOPICS, CONTEXT_CLASSIFICATION, CONTEXT_ENTITY,
-                                     ENTITY_TYPES, NOVELTY_CLASSIFICATION, NOVELTY_EXISTING, PRECHECK_LEVELS)
+                                     ENTITY_TYPES, NOVELTY_CLASSIFICATION, NOVELTY_EXISTING, PRECHECK_LEVELS,
+                                     classification_note)
 from sync_ack_tags.entities import parse_entities
 from sync_ack_tags.tags import make_tag
 
@@ -48,7 +49,8 @@ def pipeline_tags(joinkey: str, curie: str, data: CaltechData) -> Tuple[List[dic
         level = data.blackbox.get(joinkey, {}).get(datatype)
         if level is None:
             continue
-        tags.append(make_tag(**common, topic=topic, negated=level not in PRECHECK_LEVELS, confidence_level=level,
+        tags.append(make_tag(**common, topic=topic, negated=level not in PRECHECK_LEVELS,
+                             note=classification_note(level),
                              data_novelty=NOVELTY_CLASSIFICATION, data_context=CONTEXT_CLASSIFICATION,
                              date_created=latest or None))
     return tags, problems

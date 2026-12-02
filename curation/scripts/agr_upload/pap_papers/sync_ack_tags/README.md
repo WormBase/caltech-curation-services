@@ -9,6 +9,10 @@ deleted.
 - **Pipeline tags** (papers the Caltech pipeline processed): one tag per pre-populated entity from `tfp_*`, a
   negated "none found" tag for an empty `tfp_*` row, and one classification tag per pre-checked data type from
   `cur_blackbox`. Compared tag by tag: missing tags are created, stale ones deleted, duplicates left alone.
+  Classification tags carry no confidence level or score (SCRUM-3873): the classifier's value is in the note,
+  `From Caltech NN classification (positive if >= MEDIUM) - original value: <LEVEL>`. An ABC tag that still has a
+  level or score gets that note (`From ABC classification ...` with the score, for the ABC-based pipeline's tags,
+  also on papers after `--pipeline-cutoff`) and the two fields cleared, in place, by a note update.
 - **Author tags** (every ACKnowledge submission, final or partial): the entities, "other" answers and data-type
   flags of `afp_*`, as entered, one set per contributor in `afp_contributor` (`unknown_author` if none). Compared tag by tag as well (notes count
   for topic-only tags), so unchanged tags keep their ids and validations; exact duplicates are left alone. An entity

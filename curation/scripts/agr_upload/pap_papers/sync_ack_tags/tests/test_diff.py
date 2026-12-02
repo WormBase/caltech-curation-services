@@ -127,3 +127,42 @@ def test_stale_entity_tag_is_deleted_not_updated():
     actions = diff_author([author("WBPerson1", note=LIST_NOTE, **GENE)],
                           [abc_author(1, "WBPerson2", note="x", **GENE)])
     assert [a["action"] for a in actions] == ["delete", "create"]
+
+
+# SCRUM-3873: the classification tags keep the classifier's level and score in their note
+NOTE = "From Caltech NN classification (positive if >= MEDIUM) - original value: "
+ABC_NOTE = "From ABC classification (positive if >= MEDIUM) - original value: "
+RNAI = {"topic": "ATP:0000082", "negated": False, "data_novelty": "ATP:0000335"}
+
+
+def test_classification_level_moves_to_the_note_in_place():
+    actions = diff_pipeline([expected(**RNAI, note=NOTE + "HIGH")], [abc(1, **RNAI, confidence_level="HIGH")])
+    assert [(a["action"], a["tag"]["topic_entity_tag_id"], a["new_note"], a["reason"]) for a in actions] == [
+        ("update", 1, NOTE + "HIGH", "classification note")]
+
+
+def test_classification_score_is_kept_in_the_note():
+    actions = diff_pipeline([expected(**RNAI, note=NOTE + "HIGH")],
+                            [abc(1, **RNAI, confidence_level="HIGH", confidence_score=0.871)])
+    assert [a["new_note"] for a in actions] == [ABC_NOTE + "HIGH, score 0.87"]
+    # once converted, the note is kept and nothing more is done
+    assert diff_pipeline([expected(**RNAI, note=NOTE + "HIGH")],
+                         [abc(1, **RNAI, note=ABC_NOTE + "HIGH, score 0.87")]) == []
+
+
+def test_classification_level_changed_gets_the_expected_note():
+    actions = diff_pipeline([expected(**RNAI, note=NOTE + "MEDIUM")],
+                            [abc(1, **RNAI, confidence_level="HIGH", confidence_score=0.9)])
+    assert [a["new_note"] for a in actions] == [NOTE + "MEDIUM"]
+    actions = diff_pipeline([expected(**RNAI, note=NOTE + "MEDIUM")], [abc(1, **RNAI, note=NOTE + "HIGH")])
+    assert [a["new_note"] for a in actions] == [NOTE + "MEDIUM"]
+
+
+def test_classification_converted_without_expected_tags():
+    """a paper of the ABC-based pipeline (after the cutoff): converted, never deleted"""
+    from sync_ack_tags.diff import classification_note_updates
+    existing = [abc(1, **RNAI, confidence_level="LOW", confidence_score=0.4), abc(2, **NEG_STRAIN),
+                abc(3, **RNAI, note=NOTE + "HIGH")]
+    actions = classification_note_updates([], existing)
+    assert [(a["action"], a["tag"]["topic_entity_tag_id"], a["new_note"]) for a in actions] == [
+        ("update", 1, ABC_NOTE + "LOW, score 0.40")]

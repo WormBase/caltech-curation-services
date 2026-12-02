@@ -1,7 +1,8 @@
 """Compare a paper's expected tags with its ABC tags and list the deletes and creates."""
 from typing import List, Optional, Set
 
-from sync_ack_tags.constants import ACK_FORM, ACK_PIPELINE, REMOVAL_NOTES
+from sync_ack_tags.constants import ABC_CLASSIFIER, ACK_FORM, ACK_PIPELINE, CALTECH_CLASSIFIER, \
+    NOVELTY_CLASSIFICATION, REMOVAL_NOTES, classification_note
 from sync_ack_tags.tags import author_key, pipeline_key
 
 
@@ -47,7 +48,47 @@ def _diff(source: str, key, expected: List[dict], existing: List[dict], stale_re
 
 
 def diff_pipeline(expected: List[dict], existing: List[dict], protect: Optional[Set[str]] = None) -> List[dict]:
-    return _diff(ACK_PIPELINE, pipeline_key, expected, existing, "stale", protect)
+    return (_diff(ACK_PIPELINE, pipeline_key, expected, existing, "stale", protect)
+            + classification_note_updates(expected, existing))
+
+
+def _is_classification(tag: dict) -> bool:
+    return not tag.get("entity") and tag.get("data_novelty") == NOVELTY_CLASSIFICATION
+
+
+def _has_confidence(tag: dict) -> bool:
+    return tag.get("confidence_level") not in (None, "") or tag.get("confidence_score") is not None
+
+
+def _note_level(note: Optional[str]) -> Optional[str]:
+    """the level of a classification note ("From <classifier> ... - original value: HIGH[, score 0.87]")"""
+    if not note or "original value: " not in note:
+        return None
+    return note.split("original value: ", 1)[1].split(",", 1)[0]
+
+
+def classification_note_updates(expected: List[dict], existing: List[dict]) -> List[dict]:
+    """SCRUM-3873: a pipeline classification tag keeps the classifier's level and score in its note, not in
+    confidence_level / confidence_score. A tag that still has them gets the note of its own level and score and the
+    two fields cleared, in place, so it keeps its id and validations. Only the ABC-based pipeline wrote a score: a
+    tag with one gets the ABC note, a tag with a level only the Caltech NN one. A tag whose level changed since in
+    the Caltech data (its key, without the level, still matches) gets the expected note. With no expected tags (a
+    paper processed after the cutoff) only the conversion is done."""
+    notes = {pipeline_key(tag): tag.get("note") for tag in expected if _is_classification(tag)}
+    actions = []
+    for tag in sorted(existing, key=lambda t: t.get("topic_entity_tag_id") or 0):
+        if not _is_classification(tag):
+            continue
+        has_confidence = _has_confidence(tag)
+        score = tag.get("confidence_score")
+        classifier = CALTECH_CLASSIFIER if score is None else ABC_CLASSIFIER
+        note = classification_note(tag.get("confidence_level"), score, classifier) if has_confidence else _note(tag)
+        target = notes.get(pipeline_key(tag))
+        if target is not None and _note_level(note) != _note_level(target):
+            note = target  # the level changed: a score kept from the tag would belong to the old level
+        if has_confidence or note != _note(tag):
+            actions.append(dict(_update_note(ACK_PIPELINE, tag, note), reason="classification note"))
+    return actions
 
 
 def diff_author(expected: List[dict], existing: List[dict], protect: Optional[Set[str]] = None) -> List[dict]:

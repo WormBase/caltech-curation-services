@@ -180,3 +180,13 @@ def test_tags_keep_a_person_without_a_wb_id():
     tags = [{"topic_entity_tag_id": 1, "created_by": "Some Curator", "created_by_user_id": KIMBERLY}]
     abc, _ = make([Response(200, {"tags": {"c1": tags}}), Response(200, [{"curie": "ORCID:1", "is_obsolete": False}])])
     assert abc.tags(["c1"])["c1"][0]["created_by"] == "Some Curator"
+
+
+def test_update_note_clears_the_classification_confidence():
+    """SCRUM-3873: the level and score move to the note"""
+    abc, session = make([Response(200)])
+    abc.update_note({"topic_entity_tag_id": 9, "created_by": "ACKnowledge_pipeline", "confidence_level": "HIGH",
+                     "confidence_score": 0.9}, "From ABC ... - original value: HIGH, score 0.90")
+    assert session.calls[0][2] == {"note": "From ABC ... - original value: HIGH, score 0.90",
+                                   "updated_by": "ACKnowledge_pipeline", "confidence_level": None,
+                                   "confidence_score": None}

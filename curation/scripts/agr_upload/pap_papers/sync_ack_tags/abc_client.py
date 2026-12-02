@@ -131,6 +131,9 @@ class Abc:
                    or tag.get("updated_by") or tag.get("created_by")}
         if tag.get("date_updated"):
             changes["date_updated"] = tag["date_updated"]
+        if tag.get("confidence_level") not in (None, "") or tag.get("confidence_score") is not None:
+            # SCRUM-3873: a pipeline classification tag's level and score move to its note
+            changes.update(confidence_level=None, confidence_score=None)
         return changes
 
     def update_note(self, tag: dict, note: str) -> Tuple[str, int, str]:
@@ -195,7 +198,8 @@ class Abc:
     def restore_audit_fields(self, tag: dict) -> Tuple[str, int, str]:
         """set a stamped tag's updated_by / date_updated back: they now differ from what the ABC has, so it keeps
         them even without SCRUM-7036"""
-        payload = {k: v for k, v in self.note_changes(tag, "").items() if k != "note"}
+        payload = {k: v for k, v in self.note_changes(tag, "").items()
+                   if k not in ("note", "confidence_level", "confidence_score")}
         return self._status(lambda: self._call("PATCH", f"/topic_entity_tag/{tag['topic_entity_tag_id']}", payload))
 
 

@@ -46,14 +46,20 @@ def test_empty_species_row_uses_existing_data_novelty():
     assert tags[0]["data_novelty"] == "ATP:0000334"
 
 
+CALTECH_NOTE = "From Caltech NN classification (positive if >= MEDIUM) - original value: "
+
+
 def test_classification_tags():
     data = make_data(tables={"tfp_strain": {PAPER: Row("", "2024-01-01T00:00:00")}},
                      blackbox={PAPER: {"rnai": "MEDIUM", "geneint": "LOW", "antibody": "HIGH"}})
     tags, _ = pipeline_tags(PAPER, CURIE, data)
-    classes = {t["topic"]: t for t in tags if "confidence_level" in t}
+    classes = {t["topic"]: t for t in tags if t["data_novelty"] == "ATP:0000335"}
     assert set(classes) == {"ATP:0000082", "ATP:0000068"}
-    assert classes["ATP:0000082"]["negated"] is False and classes["ATP:0000082"]["confidence_level"] == "MEDIUM"
-    assert classes["ATP:0000068"]["negated"] is True and classes["ATP:0000068"]["confidence_level"] == "LOW"
+    assert classes["ATP:0000082"]["negated"] is False
+    assert classes["ATP:0000082"]["note"] == CALTECH_NOTE + "MEDIUM"
+    assert classes["ATP:0000068"]["negated"] is True
+    assert classes["ATP:0000068"]["note"] == CALTECH_NOTE + "LOW"
+    assert not any("confidence_level" in t or "confidence_score" in t for t in tags)
     assert classes["ATP:0000082"]["data_novelty"] == "ATP:0000335"
     assert classes["ATP:0000082"]["data_context"] == "ATP:0000323"
 
