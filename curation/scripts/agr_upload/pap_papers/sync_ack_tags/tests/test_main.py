@@ -51,9 +51,28 @@ def test_plan_paper_matching_tags_give_no_actions():
 
 
 class FakeAbc:
-    def __init__(self, fail_on=None):
+    def __init__(self, fail_on=None, batch=False, batch_status=("ok", 200, ""), stamps=False):
         self.calls = []
         self.fail_on = fail_on
+        self.batch_ok = batch
+        self.batch_status = batch_status
+        self.stamps = stamps
+
+    def has_batch(self):
+        return self.batch_ok
+
+    def batch(self, curie, deletes, updates, creates):
+        self.calls.append(("batch", curie, deletes, [t["topic_entity_tag_id"] for t, _ in updates],
+                           [t["n"] for t in creates]))
+        return self.batch_status
+
+    def audit_fields_kept(self, curie, updated):
+        self.calls.append(("check", curie))
+        return list(updated) if self.stamps else []
+
+    def restore_audit_fields(self, tag):
+        self.calls.append(("restore", tag["topic_entity_tag_id"]))
+        return "ok", 200, ""
 
     def delete(self, tag_id):
         self.calls.append(("delete", tag_id))
@@ -98,4 +117,46 @@ def test_apply_runs_deletes_then_note_updates_then_creates():
     actions = [action("create", "AGRKB:1", 1), action("update", "AGRKB:1", 30), action("delete", "AGRKB:1", 10)]
     abc = FakeAbc()
     apply(abc, actions)
-    assert abc.calls == [("delete", 10), ("update", 30), ("create", 1)]
+    assert abc.calls == [("delete", 10), ("update", 30), ("create", 1), ("check", "AGRKB:1")]
+
+
+def test_batch_sends_each_paper_in_one_call_in_order():
+    actions = [action("create", "AGRKB:1", 1), action("update", "AGRKB:1", 30), action("delete", "AGRKB:1", 10),
+               action("create", "AGRKB:2", 2)]
+    abc = FakeAbc(batch=True)
+    results = apply(abc, actions, workers=2)
+    assert ("batch", "AGRKB:1", [10], [30], [1]) in abc.calls and ("batch", "AGRKB:2", [], [], [2]) in abc.calls
+    assert [r["status"] for r in results] == ["ok"] * 4
+
+
+def test_the_paper_with_a_note_update_is_checked_before_the_others():
+    actions = [action("create", "AGRKB:1", 1), action("update", "AGRKB:2", 30), action("create", "AGRKB:3", 3)]
+    abc = FakeAbc(batch=True)
+    apply(abc, actions, workers=2)
+    assert abc.calls[:2] == [("batch", "AGRKB:2", [], [30], []), ("check", "AGRKB:2")]
+    assert sum(1 for c in abc.calls if c[0] == "check") == 1
+
+
+def test_stamped_audit_fields_are_set_back_and_stop_the_run():
+    actions = [action("update", "AGRKB:1", 30), action("update", "AGRKB:1", 31), action("create", "AGRKB:2", 2)]
+    abc = FakeAbc(stamps=True)
+    results = apply(abc, actions)
+    assert ("restore", 30) in abc.calls and ("restore", 31) in abc.calls
+    assert ("create", 2) not in abc.calls
+    assert [r["status"] for r in results] == ["ok", "ok", "not run"]
+    assert "SCRUM-7036" in results[2]["detail"]
+
+
+def test_a_failed_batch_marks_the_whole_paper():
+    actions = [action("delete", "AGRKB:1", 10), action("create", "AGRKB:1", 1)]
+    abc = FakeAbc(batch=True, batch_status=("error", 422, "create 0: bad"))
+    results = apply(abc, actions)
+    assert [(r["status"], r["detail"]) for r in results] == [("error", "create 0: bad")] * 2
+
+
+def test_a_batch_refused_as_duplicate_is_retried_change_by_change():
+    actions = [action("delete", "AGRKB:1", 10), action("create", "AGRKB:1", 1)]
+    abc = FakeAbc(batch=True, batch_status=("exists", 409, ""))
+    results = apply(abc, actions)
+    assert abc.calls[1:] == [("delete", 10), ("create", 1)]
+    assert [r["status"] for r in results] == ["ok", "ok"]

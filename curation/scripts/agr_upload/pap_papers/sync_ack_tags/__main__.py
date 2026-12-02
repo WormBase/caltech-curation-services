@@ -24,7 +24,7 @@ from sync_ack_tags.author import author_tags
 from sync_ack_tags.caltech import CaltechData
 from sync_ack_tags.constants import ACK_FORM, ACK_PIPELINE, PAPER_EDITOR_SOURCES
 from sync_ack_tags.curator import paper_editor_tags
-from sync_ack_tags.diff import diff_author, diff_paper_editor, diff_pipeline
+from sync_ack_tags.diff import classification_note_updates, diff_author, diff_paper_editor, diff_pipeline
 from sync_ack_tags.pipeline import pipeline_tags, processed_before
 from sync_ack_tags.tags import source_method
 
@@ -63,6 +63,9 @@ def plan_paper(joinkey: str, curie: str, data: CaltechData, existing: List[dict]
         problems += pipeline_problems
         actions += diff_pipeline(expected, [t for t in existing if source_method(t) == ACK_PIPELINE],
                                  protect={topic for topic, _ in pipeline_problems})
+    else:
+        # the ABC-based pipeline's tags are left alone, but for moving their level and score to the note (SCRUM-3873)
+        actions += classification_note_updates([], [t for t in existing if source_method(t) == ACK_PIPELINE])
     expected, author_problems = author_tags(joinkey, curie, data)
     problems += author_problems
     actions += diff_author(expected, [t for t in existing if source_method(t) == ACK_FORM],
@@ -89,6 +92,7 @@ def check_created_by(existing: Dict[str, List[dict]]):
 
 
 ACTION_ORDER = {"delete": 0, "update": 1, "create": 2}
+MAX_BATCH_CHANGES = 5000  # the ABC's MAX_TAG_BATCH_CHANGES
 
 
 def _apply_paper(abc, paper_actions: List[dict]) -> List[dict]:
@@ -110,20 +114,80 @@ def _apply_paper(abc, paper_actions: List[dict]) -> List[dict]:
     return results
 
 
+def _apply_paper_batch(abc, paper_actions: List[dict]) -> List[dict]:
+    """one paper's actions by the batch endpoint: one transaction and one revalidation per batch of at most
+    MAX_BATCH_CHANGES (one per paper but for the largest); a failed batch changes nothing and stops the paper. A
+    batch refused with 409 (a create the ABC would merge into an existing tag, which only a single POST does) is
+    retried change by change."""
+    ordered = sorted(paper_actions, key=lambda a: ACTION_ORDER[a["action"]])
+    results: List[dict] = []
+    for i in range(0, len(ordered), MAX_BATCH_CHANGES):
+        chunk = ordered[i:i + MAX_BATCH_CHANGES]
+        if results and results[-1]["status"] == "error":
+            results += [dict(a, status="not run", http_status="", detail="") for a in chunk]
+            continue
+        status, http_status, detail = abc.batch(
+            chunk[0]["curie"],
+            [a["tag"]["topic_entity_tag_id"] for a in chunk if a["action"] == "delete"],
+            [(a["tag"], a["new_note"]) for a in chunk if a["action"] == "update"],
+            [a["tag"] for a in chunk if a["action"] == "create"])
+        if status == "exists" or http_status == 409:
+            results += _apply_paper(abc, chunk)
+        else:
+            results += [dict(a, status=status, http_status=http_status, detail=detail) for a in chunk]
+    return results
+
+
+AUDIT_STOP = ("stopped: the ABC did not keep the updated_by / date_updated of a note update (it needs SCRUM-7036); "
+              "that paper was set back")
+
+
+def _audit_fields_kept(abc, paper_results: List[dict]) -> bool:
+    """whether the ABC kept updated_by / date_updated on the paper's note updates; if not, they are set back"""
+    updated = [r["tag"] for r in paper_results if r["action"] == "update" and r["status"] == "ok"]
+    stamped = abc.audit_fields_kept(paper_results[0]["curie"], updated)
+    for tag in stamped:
+        status, http_status, detail = abc.restore_audit_fields(tag)
+        if status != "ok":
+            logger.error("could not set back updated_by / date_updated of tag %s: HTTP %s %s",
+                         tag["topic_entity_tag_id"], http_status, detail)
+    return not stamped
+
+
 def apply(abc, actions: List[dict], workers: int = 1) -> List[dict]:
-    """the actions paper by paper, `workers` papers at a time (papers are independent; the ABC validates each
-    change against the paper's other tags, which makes every request slow); results in action order per paper"""
+    """the actions paper by paper, `workers` papers at a time (papers are independent), by the batch endpoint when
+    the ABC has it; results in action order per paper.
+
+    The first paper with a note update runs alone, and the ABC must have kept the updated_by / date_updated the
+    sync sent for each of its tags: an ABC without SCRUM-7036 stamps its API user and now instead. Then that paper
+    is set back and nothing else is applied."""
+    apply_paper = _apply_paper_batch if abc.has_batch() else _apply_paper
+    logger.info("applying %s", "by the batch endpoint" if apply_paper is _apply_paper_batch else "change by change")
     by_paper: "OrderedDict[str, List[dict]]" = OrderedDict()
     for action in actions:
         by_paper.setdefault(action["curie"], []).append(action)
     papers = list(by_paper.values())
     results: List[List[dict]] = [[] for _ in papers]
+    pending = list(range(len(papers)))
+    while True:  # the audit check: papers alone until one with a note update succeeds
+        probe = next((i for i in pending if any(a["action"] == "update" for a in papers[i])), None)
+        if probe is None:
+            break
+        pending.remove(probe)
+        results[probe] = apply_paper(abc, papers[probe])
+        if any(r["action"] == "update" and r["status"] == "ok" for r in results[probe]):
+            if not _audit_fields_kept(abc, results[probe]):
+                logger.error(AUDIT_STOP)
+                for i in pending:
+                    results[i] = [dict(a, status="not run", http_status="", detail=AUDIT_STOP) for a in papers[i]]
+                return [result for paper_results in results for result in paper_results]
+            break
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_apply_paper, abc, paper_actions): i for i, paper_actions in enumerate(papers)}
+        futures = {pool.submit(apply_paper, abc, papers[i]): i for i in pending}
         for n, future in enumerate(as_completed(futures), 1):
             results[futures[future]] = future.result()
             if n % 100 == 0:
-                logger.info("applied %d/%d references", n, len(papers))
+                logger.info("applied %d/%d references", n, len(futures))
     return [result for paper_results in results for result in paper_results]
 
 

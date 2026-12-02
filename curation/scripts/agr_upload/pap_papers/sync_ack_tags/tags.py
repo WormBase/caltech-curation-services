@@ -8,7 +8,8 @@ ALLOWED_CREATE_FIELDS = {
     "confidence_score", "note", "validation_by_author", "validation_by_professional_biocurator", "ml_model_id",
     "date_created", "date_updated", "created_by", "updated_by"}
 
-PIPELINE_KEY_FIELDS = ("topic", "entity_type", "entity", "species", "negated", "data_novelty", "confidence_level")
+# no confidence_level: the classification tags keep the level in their note (SCRUM-3873), compared on its own
+PIPELINE_KEY_FIELDS = ("topic", "entity_type", "entity", "species", "negated", "data_novelty")
 
 
 def make_tag(**fields) -> dict:
@@ -43,4 +44,4 @@ def author_key(tag: dict) -> Tuple[Optional[object], ...]:
     are matched without it, so a tag the Perl scripts created keeps its id and validations, and its note is
     updated in place (diff._entity_note_updates)"""
     note = None if _value(tag, "entity") else _value(tag, "note")
-    return pipeline_key(tag)[:-1] + (source_method(tag), _value(tag, "created_by"), note)
+    return pipeline_key(tag) + (source_method(tag), _value(tag, "created_by"), note)

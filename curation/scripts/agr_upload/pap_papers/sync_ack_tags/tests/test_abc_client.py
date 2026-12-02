@@ -101,6 +101,53 @@ def test_update_note_patches_only_the_note_and_keeps_the_audit_fields():
     assert body == {"note": "dpy-5 ( WB:WBGene1 )", "updated_by": "WBPerson1", "date_updated": "2021-06-24T00:00:00"}
 
 
+def test_update_note_sends_the_raw_abc_agent():
+    abc, session = make([Response(200)])
+    tag = {"topic_entity_tag_id": 9, "created_by": "WBPerson1", "updated_by": "WBPerson1",
+           "abc_updated_by_user_id": "AGRKB:103000000000024"}
+    abc.update_note(tag, "x")
+    assert session.calls[0][2]["updated_by"] == "AGRKB:103000000000024"
+
+
+def test_has_batch_reads_the_openapi_paths_once():
+    abc, session = make([Response(200, {"paths": {"/topic_entity_tag/batch": {}}})])
+    assert abc.has_batch() and abc.has_batch()
+    assert len(session.calls) == 1
+    abc, _ = make([Response(200, {"paths": {}})])
+    assert not abc.has_batch()
+
+
+def test_batch_sends_one_request_per_reference():
+    abc, session = make([Response(200, {"tag_source_id": 5}), Response(200, {"created": [1]})])
+    old = {"topic_entity_tag_id": 9, "updated_by": "unknown_author", "date_updated": "2021-06-24T00:00:00"}
+    new = {"source_method": "ACKnowledge_form", "reference_curie": "AGRKB:1", "topic": "ATP:0000005"}
+    assert abc.batch("AGRKB:1", [7], [(old, "n")], [new]) == ("ok", 200, "")
+    method, url, body, _ = session.calls[1]
+    assert (method, url) == ("POST", "https://abc.example.org/topic_entity_tag/batch")
+    assert body == {"reference_curie": "AGRKB:1", "delete": [7],
+                    "update": [{"topic_entity_tag_id": 9, "changes": {
+                        "note": "n", "updated_by": "unknown_author", "date_updated": "2021-06-24T00:00:00"}}],
+                    "create": [{"reference_curie": "AGRKB:1", "topic": "ATP:0000005", "tag_source_id": 5}]}
+
+
+def test_audit_fields_kept_finds_stamped_tags():
+    sent = [{"topic_entity_tag_id": 9, "updated_by": "unknown_author", "date_updated": "2021-06-24T00:00:00"},
+            {"topic_entity_tag_id": 10, "updated_by": "unknown_author", "date_updated": "2021-06-24T00:00:00"}]
+    now = {"tags": {"AGRKB:1": [
+        {"topic_entity_tag_id": 9, "updated_by": "unknown_author", "date_updated": "2021-06-24T00:00:00+00:00"},
+        {"topic_entity_tag_id": 10, "updated_by": "default_user", "date_updated": "2026-11-30T20:00:00"}]}}
+    abc, _ = make([Response(200, now)])
+    assert [t["topic_entity_tag_id"] for t in abc.audit_fields_kept("AGRKB:1", sent)] == [10]
+
+
+def test_restore_audit_fields_patches_only_them():
+    abc, session = make([Response(200)])
+    abc.restore_audit_fields({"topic_entity_tag_id": 10, "updated_by": "unknown_author",
+                              "date_updated": "2021-06-24T00:00:00"})
+    assert session.calls[0][:3] == ("PATCH", "https://abc.example.org/topic_entity_tag/10",
+                                    {"updated_by": "unknown_author", "date_updated": "2021-06-24T00:00:00"})
+
+
 def test_update_note_to_empty_sends_null():
     abc, session = make([Response(200)])
     abc.update_note({"topic_entity_tag_id": 9, "created_by": "WBPerson1"}, "")
@@ -133,3 +180,13 @@ def test_tags_keep_a_person_without_a_wb_id():
     tags = [{"topic_entity_tag_id": 1, "created_by": "Some Curator", "created_by_user_id": KIMBERLY}]
     abc, _ = make([Response(200, {"tags": {"c1": tags}}), Response(200, [{"curie": "ORCID:1", "is_obsolete": False}])])
     assert abc.tags(["c1"])["c1"][0]["created_by"] == "Some Curator"
+
+
+def test_update_note_clears_the_classification_confidence():
+    """SCRUM-3873: the level and score move to the note"""
+    abc, session = make([Response(200)])
+    abc.update_note({"topic_entity_tag_id": 9, "created_by": "ACKnowledge_pipeline", "confidence_level": "HIGH",
+                     "confidence_score": 0.9}, "From ABC ... - original value: HIGH, score 0.90")
+    assert session.calls[0][2] == {"note": "From ABC ... - original value: HIGH, score 0.90",
+                                   "updated_by": "ACKnowledge_pipeline", "confidence_level": None,
+                                   "confidence_score": None}

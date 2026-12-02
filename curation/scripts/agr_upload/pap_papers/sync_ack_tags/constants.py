@@ -103,6 +103,20 @@ CLASSIFIER_TOPICS: Dict[str, str] = {
     "genereg": "ATP:0000070", "rnai": "ATP:0000082", "newmutant": "ATP:0000083", "overexpr": "ATP:0000084"}
 PRECHECK_LEVELS = {"HIGH", "MEDIUM"}
 
+
+CALTECH_CLASSIFIER = "Caltech NN"  # cur_blackbox: the Caltech pipeline's levels, no score
+ABC_CLASSIFIER = "ABC"  # the ABC-based pipeline (ACKnowledge, from 2026-11): level and score
+
+
+def classification_note(level: Optional[str], score: Optional[float] = None,
+                        classifier: str = CALTECH_CLASSIFIER) -> str:
+    """the note of a pipeline classification tag: the classifier's level (and score, when the tag had one) are kept
+    here, not in confidence_level / confidence_score, because the tag is the pre-check, not the classification. The
+    ABC note is the same text as ACKnowledge's ack_pipeline_tags.classification_note (SCRUM-3873)."""
+    note = f"From {classifier} classification (positive if >= MEDIUM) - original value: {(level or '').upper()}"
+    return note if score is None else f"{note}, score {score:.2f}"
+
+
 # ACKnowledge writes a row in each of these at every save, empty or not; the old author first pass form never does
 ACK_SECTION_TABLES = ("afp_species", "afp_strain", "afp_otherstrain", "afp_variation", "afp_othervariation",
                       "afp_transgene", "afp_othertransgene")
