@@ -42,20 +42,32 @@
 #   ATP:0000239  curated               the default for an entry with no flag against it
 #   ATP:0000237  curation in progress
 #
-# Flag handling, from the curator 2026 09 16.  Each topic lists the flag tables that act
-# on it and what they do ;  'skip' drops the entry entirely, 'in_progress' downgrades it
-# to ATP:0000237 .  An entry hitting both gets skipped, since skip is the stronger action.
+# Flag handling, from the curator 2026 09 16, with every nodump flag changed to skip by
+# the curator 2026 12 03.  Each topic lists the flag tables that act on it and what they
+# do ;  'skip' drops the entry entirely, 'in_progress' downgrades it to ATP:0000237 .  An
+# entry hitting both is in progress, not skipped :  an entry that is nodump and needs
+# review is one a curator means to come back to, so it transfers as curation in progress
+# ( from the curator 2026 12 03 ;  until then skip won ).  Nearly every needsreview entry
+# is also nodump  ( app 814 of 844, int 39 of 39, rna 104 of 104 on 2026 12 03 ), so with
+# skip winning almost no in progress rows were left.
 #   exp   exp_nodump          skip
 #   int   int_nodump          skip          ( both the physical and the genetic topic )
 #         int_needsreview     in_progress
-#   grg   grg_nodump          in_progress
-#   app   app_nodump          in_progress   ( both the variation and the overexpr topic )
+#   grg   grg_nodump          skip          ( was in_progress until 2026 12 03 )
+#   app   app_nodump          skip          ( both the variation and the overexpr topic ,
+#                                             was in_progress until 2026 12 03 )
 #         app_needsreview     in_progress
-#   rna   rna_needsreview     in_progress
+#   rna   rna_nodump          skip          ( was ignored until 2026 12 03 )
+#         rna_needsreview     in_progress
+# Because nodump skips the entry before references are collapsed, a reference whose
+# entries for a topic are all nodump gets no row for that topic at all, and a reference
+# with a mix of nodump and dumped entries takes its status from the dumped entries only,
+# so it is curated unless every dumped entry is flagged in progress.  The topic is judged
+# on its own :  app is split into two topics, so a paper can have dumped variation
+# entries and only nodump overexpr entries, and then has a variation row and no overexpr
+# row.  From the curator 2026 12 03 .
 # Flags deliberately given no rule, listed in %ignoredFlags so they are documented rather
 # than forgotten :
-#   rna_nodump            1254 entries, ignored on the curator's instruction 2026 09 16,
-#                         so a nodumped RNAi entry still transfers as curated
 #   trp_objpap_falsepos    267 entries.  The curator's rule was 'transgene if nodump
 #                         transfer as curated', but there is no trp_nodump table in
 #                         postgres at all ;  trp's only flag is this object-paper 'Fail'
@@ -75,19 +87,30 @@
 # contributing entry is flagged in progress.  The references where that mattered are
 # counted as references_mixed in the topic summary.
 #
-# Output is tab delimited, written to $outdir :
-#   curation_status.<date>.tsv            reference  topic_atp  topic_label
+# Output is tab delimited, written to $outdir under fixed 'latest' names, so each run
+# overwrites the previous one instead of adding a new timestamped set ( from the curator
+# 2026 12 03 ;  runs before that are there under their timestamp ).  The run time is
+# printed to STDOUT :
+#   curation_status.latest.tsv            reference  topic_atp  topic_label
 #                                         curation_status_atp  curation_status_label
 #                                         curator  curator_timestamp  entries
 #                                         entries_curated  entries_in_progress
 #                                         one row per reference per topic, the ingest file
-#   curation_status.<date>.entries.tsv    the same before collapsing, one row per OA entry,
+#   curation_status.latest.entries.tsv    the same before collapsing, one row per OA entry,
 #                                         with its joinkey so it can be looked up in the OA
-#   curation_status.<date>.skipped.tsv    entries dropped by a 'skip' flag, with the flag
-#   curation_status.<date>.app_neither.tsv   app entries with neither app_transgene nor
+#   curation_status.latest.skipped.tsv    entries dropped by a 'skip' flag, with the flag
+#   curation_status.latest.nodump_only_papers.tsv   datatype  topic  topic_atp
+#                                         topic_label  reference  nodump_entries  joinkeys
+#                                         the references with no row for a topic because
+#                                         every one of their entries for it was dropped by a
+#                                         'skip' flag ( every skip flag is a nodump table ),
+#                                         with those entries' joinkeys pipe joined, in topic
+#                                         order.  A reference that kept any entry for the
+#                                         topic is not here.  From the curator 2026 12 03
+#   curation_status.latest.app_neither.tsv   app entries with neither app_transgene nor
 #                                         app_variation, and where they were sent
-#   curation_status.<date>.unruled_flags.tsv  flag tables with no rule in this script
-#   curation_status.<date>.topics.tsv     per topic, the tables and rules used, and counts
+#   curation_status.latest.unruled_flags.tsv  flag tables with no rule in this script
+#   curation_status.latest.topics.tsv     per topic, the tables and rules used, and counts
 #
 # CC wrote this script
 #
@@ -105,12 +128,14 @@ my $result;
 my $outdir = '/usr/caltech_curation_files/pub/kimberly/20260827_oa_data';	# for ABC to ingest, from the curator 2026 09 16
 unless (-d $outdir) { mkdir $outdir or die "Cannot create $outdir : $!"; }
 
-my $date = &getSimpleSecDate();
+my $date = 'latest';			# fixed name, each run overwrites the previous files
+my $runTime = &getSimpleSecDate();
 
 my $outfile      = "$outdir/curation_status.$date.tsv";
 my $entryfile    = "$outdir/curation_status.$date.entries.tsv";
 my $skipfile     = "$outdir/curation_status.$date.skipped.tsv";
 my $neitherfile  = "$outdir/curation_status.$date.app_neither.tsv";
+my $nodumpOnlyfile = "$outdir/curation_status.$date.nodump_only_papers.tsv";
 my $unruledfile  = "$outdir/curation_status.$date.unruled_flags.tsv";
 my $topicfile    = "$outdir/curation_status.$date.topics.tsv";
 
@@ -135,7 +160,7 @@ my @topics = (
   { key => 'exprpat',                  datatype => 'exp', atp => 'ATP:0000041', label => 'expression in wild type',
     flags => [ { table => 'exp_nodump', action => 'skip' } ] },
   { key => 'genereg',                  datatype => 'grg', atp => 'ATP:0000070', label => 'regulatory interaction',
-    flags => [ { table => 'grg_nodump', action => 'in_progress' } ] },
+    flags => [ { table => 'grg_nodump', action => 'skip' } ] },
   { key => 'interaction_physical',     datatype => 'int', atp => 'ATP:0000069', label => 'physical interaction',
     aux => [ 'type' ],
     filter => sub { my ($aux) = @_; my $t = $aux->{'type'}; return 0 unless (defined $t && $t ne ''); return ($physicalIntTypes{$t}) ? 1 : 0; },
@@ -152,19 +177,18 @@ my @topics = (
                     return 1 if ($var ne '');
                     return 1 if ($appNeitherToVariation && $trp eq '');	# neither field filled, the catch all
                     return 0; },
-    flags => [ { table => 'app_nodump', action => 'in_progress' }, { table => 'app_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'app_nodump', action => 'skip' }, { table => 'app_needsreview', action => 'in_progress' } ] },
   { key => 'phenotype_overexpression', datatype => 'app', atp => 'ATP:0000084', label => 'overexpression phenotype',
     aux => [ 'transgene' ],
     filter => sub { my ($aux) = @_; my $t = $aux->{'transgene'}; return (defined $t && $t ne '') ? 1 : 0; },
-    flags => [ { table => 'app_nodump', action => 'in_progress' }, { table => 'app_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'app_nodump', action => 'skip' }, { table => 'app_needsreview', action => 'in_progress' } ] },
   { key => 'rnai',                     datatype => 'rna', atp => 'ATP:0000082', label => 'RNAi phenotype',
-    flags => [ { table => 'rna_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'rna_nodump', action => 'skip' }, { table => 'rna_needsreview', action => 'in_progress' } ] },
   { key => 'transgene',                datatype => 'trp', atp => 'ATP:0000110', label => 'transgenic allele' },
 );
 
     # flag tables with no rule on purpose, so the unruled report does not list them again
 my %ignoredFlags;
-$ignoredFlags{'rna_nodump'}          = 'ignored on the curator instruction 2026 09 16, a nodumped RNAi entry still transfers as curated';
 $ignoredFlags{'trp_objpap_falsepos'} = 'the curator rule for transgene was nodump to curated, there is no trp_nodump table and curated is the default, so the rule is a no op';
 
     # the suffixes that make a postgres table a flag table, for the unruled flag report
@@ -192,6 +216,7 @@ print ENTRY join("\t", qw( topic datatype joinkey reference topic_atp curation_s
 print SKIP  join("\t", qw( topic datatype joinkey reference flag_table )) . "\n";
 
 my %byReference;			# $byReference{topicKey}{reference}{...}
+my %skippedByReference;			# $skippedByReference{topicKey}{WBPaper}{joinkey} = 1 , for the nodump only report
 
 foreach my $topic (@topics) {
   my $topicKey  = $topic->{'key'};
@@ -216,12 +241,15 @@ foreach my $topic (@topics) {
     foreach my $rule (@flagRules) {
       next unless ($flagged{ $rule->{'table'} }{$joinkey});
       push @hitFlags, $rule->{'table'};
-      if ($rule->{'action'} eq 'skip') { $skipFlag = $rule->{'table'}; }	# skip is the stronger action, so it wins
-        elsif ($rule->{'action'} eq 'in_progress') { $status = $IN_PROGRESS unless ($skipFlag); } }
+      if ($rule->{'action'} eq 'skip') { $skipFlag = $rule->{'table'}; }
+        elsif ($rule->{'action'} eq 'in_progress') { $status = $IN_PROGRESS; } }
+    if ($status eq $IN_PROGRESS) { $skipFlag = ''; }		# nodump plus needs review is in progress, not skipped
 
     if ($skipFlag) {
       $counts{$topicKey}{'entries_skipped'}++;
-      foreach my $paper (@papers) { print SKIP join("\t", $topicKey, $datatype, $joinkey, "WBPaper$paper", $skipFlag) . "\n"; }
+      foreach my $paper (@papers) {
+        print SKIP join("\t", $topicKey, $datatype, $joinkey, "WBPaper$paper", $skipFlag) . "\n";
+        $skippedByReference{$topicKey}{"WBPaper$paper"}{$joinkey}++; }
       next; }
 
     my $curatorValue     = ($curator{$datatype}{$joinkey}{'value'})     ? $curator{$datatype}{$joinkey}{'value'}     : '';
@@ -263,6 +291,7 @@ close (OUT)   or die "Cannot close $outfile : $!";
 close (ENTRY) or die "Cannot close $entryfile : $!";
 close (SKIP)  or die "Cannot close $skipfile : $!";
 
+&printNodumpOnly();
 &printAppNeither();
 &printUnruledFlags();
 &printTopics();
@@ -417,7 +446,7 @@ sub printUnruledFlags {			# flag tables of these datatypes that no rule in this 
 
 sub printTopics {			# per topic, the tables and rules used, and the counts
   open (TOPIC, ">$topicfile") or die "Cannot create $topicfile : $!";
-  print TOPIC join("\t", qw( topic datatype topic_atp topic_label reference_table filter flag_rules entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed )) . "\n";
+  print TOPIC join("\t", qw( topic datatype topic_atp topic_label reference_table filter flag_rules entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed references_nodump_only )) . "\n";
   foreach my $topic (@topics) {
     my $topicKey = $topic->{'key'};
     my $field = ($topic->{'reference_field'}) ? $topic->{'reference_field'} : 'paper';
@@ -426,7 +455,7 @@ sub printTopics {			# per topic, the tables and rules used, and the counts
     my $filter = ($topic->{'filter'}) ? join(",", @{ $topic->{'aux'} }) : '';
     my @row = ( $topicKey, $topic->{'datatype'}, $topic->{'atp'}, $topic->{'label'},
                 $topic->{'datatype'} . '_' . $field, $filter, join("|", @rules) );
-    foreach my $key (qw( entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed )) {
+    foreach my $key (qw( entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed references_nodump_only )) {
       my $value = ($counts{$topicKey}{$key}) ? $counts{$topicKey}{$key} : 0;
       push @row, $value; }
     print TOPIC join("\t", @row) . "\n"; }
@@ -434,19 +463,21 @@ sub printTopics {			# per topic, the tables and rules used, and the counts
 } # sub printTopics
 
 sub printSummary {
-  my $totalReferences = 0;  my $totalEntries = 0;  my $totalSkipped = 0;  my $totalInProgress = 0;  my $totalMixed = 0;
+  my $totalReferences = 0;  my $totalEntries = 0;  my $totalSkipped = 0;  my $totalInProgress = 0;  my $totalMixed = 0;  my $totalNodumpOnly = 0;
   foreach my $topic (@topics) {
     my $topicKey = $topic->{'key'};
     foreach my $pair ( [\$totalReferences, 'references'], [\$totalEntries, 'entries_considered'], [\$totalSkipped, 'entries_skipped'],
-                       [\$totalInProgress, 'references_in_progress'], [\$totalMixed, 'references_mixed'] ) {
+                       [\$totalInProgress, 'references_in_progress'], [\$totalMixed, 'references_mixed'], [\$totalNodumpOnly, 'references_nodump_only'] ) {
       my ($ref, $key) = @{ $pair };
       $$ref += ($counts{$topicKey}{$key}) ? $counts{$topicKey}{$key} : 0; } }
+  print "run at $runTime\n";
   print "topics exported : " . scalar(@topics) . "\n";
   print "OA entries considered : $totalEntries\n";
   print "OA entries dropped by a skip flag : $totalSkipped -> $skipfile\n";
   print "curation_status rows, one per reference per topic : $totalReferences -> $outfile\n";
   print "  of those, curation in progress : $totalInProgress\n";
   print "  of those, references where curated won over curation in progress : $totalMixed\n";
+  print "references with no row for a topic because all their entries for it were nodump : $totalNodumpOnly -> $nodumpOnlyfile\n";
   my $neitherCount = scalar keys %appNeither;
   my $sentTo = ($appNeitherToVariation) ? 'sent to phenotype_variation' : 'dropped';
   print "app entries with neither app_transgene nor app_variation : $neitherCount , $sentTo -> $neitherfile\n";
@@ -454,6 +485,19 @@ sub printSummary {
   print "flag tables with no rule -> $unruledfile\n";
   print "one row per OA entry -> $entryfile\n";
 } # sub printSummary
+
+sub printNodumpOnly {			# references whose entries for a topic were all skipped, so they have no row for it
+  open (NDO, ">$nodumpOnlyfile") or die "Cannot create $nodumpOnlyfile : $!";
+  print NDO join("\t", qw( datatype topic topic_atp topic_label reference nodump_entries joinkeys )) . "\n";
+  foreach my $topic (@topics) {
+    my $topicKey = $topic->{'key'};
+    foreach my $paper (sort keys %{ $skippedByReference{$topicKey} }) {
+      next if ($byReference{$topicKey}{"WB:$paper"});		# kept another entry for the topic, so it has a row
+      my @joinkeys = sort { $a <=> $b } keys %{ $skippedByReference{$topicKey}{$paper} };
+      $counts{$topicKey}{'references_nodump_only'}++;
+      print NDO join("\t", $topic->{'datatype'}, $topicKey, $topic->{'atp'}, $topic->{'label'}, $paper, scalar(@joinkeys), join("|", @joinkeys)) . "\n"; } }
+  close (NDO) or die "Cannot close $nodumpOnlyfile : $!";
+} # sub printNodumpOnly
 
 sub getSimpleSecDate {
   my ($sec, $min, $hour, $mday, $mon, $year, $wday, $yday, $isdst) = localtime(time);
