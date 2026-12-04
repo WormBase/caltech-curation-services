@@ -12,7 +12,7 @@ def test_empty_row_gives_one_negated_topic_tag():
     assert len(tags) == 1
     tag = tags[0]
     assert tag["negated"] is True and tag["topic"] == "ATP:0000027" and "entity" not in tag
-    assert tag["data_novelty"] == "ATP:0000334" and tag["data_context"] == "ATP:0000325"
+    assert tag["data_novelty"] == "ATP:0000334" and tag["data_context"] == "ATP:0000406"
     assert tag["created_by"] == "ACKnowledge_pipeline" and tag["source_method"] == "ACKnowledge_pipeline"
     assert tag["reference_curie"] == CURIE and tag["date_created"] == "2024-01-01T00:00:00"
     assert problems == []
@@ -26,7 +26,7 @@ def test_entities_give_positive_tags():
     tag = tags[0]
     assert tag["negated"] is False and tag["topic"] == tag["entity_type"] == "ATP:0000285"
     assert tag["species"] == ELEGANS and "entity_published_as" not in tag  # removed from the ABC (SCRUM-4218)
-    assert tag["entity_id_validation"] == "alliance" and tag["data_context"] == "ATP:0000325"
+    assert tag["entity_id_validation"] == "alliance" and tag["data_context"] == "ATP:0000406"
 
 
 def test_species_and_gene_tags():
@@ -61,7 +61,7 @@ def test_classification_tags():
     assert classes["ATP:0000068"]["note"] == CALTECH_NOTE + "LOW"
     assert not any("confidence_level" in t or "confidence_score" in t for t in tags)
     assert classes["ATP:0000082"]["data_novelty"] == "ATP:0000335"
-    assert classes["ATP:0000082"]["data_context"] == "ATP:0000323"
+    assert classes["ATP:0000082"]["data_context"] == "ATP:0000406"
 
 
 def test_processed_before():
