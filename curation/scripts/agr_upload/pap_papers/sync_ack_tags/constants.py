@@ -31,8 +31,11 @@ NOVELTY_EXISTING = "ATP:0000334"
 NOVELTY_NEW_TO_DB = "ATP:0000228"
 NOVELTY_CLASSIFICATION = "ATP:0000335"
 NOVELTY_ANTIBODY = "ATP:0000229"
-CONTEXT_ENTITY = "ATP:0000325"
-CONTEXT_CLASSIFICATION = "ATP:0000323"
+# the data_context of every ACKnowledge tag, entity or topic-only: experimentally studied data, the ABC's WB default
+# since 2026-12-04 and the value of the ACKnowledge pipeline and form (wbtools), so that the tags validate each other
+# (SCRUM-6815). ATP:0000325 is deprecated and validates nothing; ATP:0000323 is the root and claims nothing
+CONTEXT_ENTITY = "ATP:0000406"
+CONTEXT_CLASSIFICATION = "ATP:0000406"
 
 SPECIES_TOPIC = "ATP:0000123"
 DEFAULT_TRANSGENE_TAXON = "NCBITaxon:6239"
