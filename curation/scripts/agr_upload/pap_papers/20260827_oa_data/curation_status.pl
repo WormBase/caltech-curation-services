@@ -87,6 +87,22 @@
 # contributing entry is flagged in progress.  The references where that mattered are
 # counted as references_mixed in the topic summary.
 #
+# Curation tag, from the curator 2026 12 18 , set only on rows that are curation in
+# progress ( ATP:0000237 ) in the phenotype, RNAi and interaction topics, and blank on
+# every other row :
+#   app  rna   by the row's curator, who is the most recent curator of the reference's
+#              entries for the topic
+#                WBPerson29819  Community Curator  ATP:0000393  community curation needs review
+#                WBPerson2987   Chris Grove        ATP:0000227  curatable
+#                WBPerson38423  Jae Cho            ATP:0000227  curatable
+#   int        ATP:0000227 curatable whatever the curator  ( Xiaodong Wang and Karen Yook
+#              on 2026 12 18 )
+# A row that should get a tag and has a curator not in that list gets no tag and is
+# counted as references_untagged ;  the curator expects none, since OA curation status
+# goes to ABC only until production is populated.  A reference whose in progress entries
+# have more than one of those curators gets the tag of the most recent one, as the
+# curator decided for WBPaper00044595 ( Community Curator and Chris Grove ) .
+#
 # Output is tab delimited, written to $outdir under fixed 'latest' names, so each run
 # overwrites the previous one instead of adding a new timestamped set ( from the curator
 # 2026 12 03 ;  runs before that are there under their timestamp ).  The run time is
@@ -95,6 +111,7 @@
 #                                         curation_status_atp  curation_status_label
 #                                         curator  curator_timestamp  entries
 #                                         entries_curated  entries_in_progress
+#                                         curation_tag_atp  curation_tag_label
 #                                         one row per reference per topic, the ingest file
 #   curation_status.latest.entries.tsv    the same before collapsing, one row per OA entry,
 #                                         with its joinkey so it can be looked up in the OA
@@ -145,6 +162,16 @@ my %statusLabel;
 $statusLabel{$CURATED}     = 'curated';
 $statusLabel{$IN_PROGRESS} = 'curation in progress';
 
+my $TAG_COMMUNITY = 'ATP:0000393';
+my $TAG_CURATABLE = 'ATP:0000227';
+my %tagLabel;
+$tagLabel{$TAG_COMMUNITY} = 'community curation needs review';
+$tagLabel{$TAG_CURATABLE} = 'curatable';
+my %phenotypeTagByCurator;		# curation tag of an in progress phenotype or RNAi row, by its curator
+$phenotypeTagByCurator{'WBPerson29819'} = $TAG_COMMUNITY;	# Community Curator
+$phenotypeTagByCurator{'WBPerson2987'}  = $TAG_CURATABLE;	# Chris Grove
+$phenotypeTagByCurator{'WBPerson38423'} = $TAG_CURATABLE;	# Jae Cho
+
 my $appNeitherToVariation = 1;		# app entries with neither app_transgene nor app_variation go to variation phenotype
 
 my %physicalIntTypes;			# int_type values that make an interaction physical
@@ -164,11 +191,13 @@ my @topics = (
   { key => 'interaction_physical',     datatype => 'int', atp => 'ATP:0000069', label => 'physical interaction',
     aux => [ 'type' ],
     filter => sub { my ($aux) = @_; my $t = $aux->{'type'}; return 0 unless (defined $t && $t ne ''); return ($physicalIntTypes{$t}) ? 1 : 0; },
-    flags => [ { table => 'int_nodump', action => 'skip' }, { table => 'int_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'int_nodump', action => 'skip' }, { table => 'int_needsreview', action => 'in_progress' } ],
+    tag_default => $TAG_CURATABLE },
   { key => 'interaction_genetic',      datatype => 'int', atp => 'ATP:0000068', label => 'genetic interaction',
     aux => [ 'type' ],
     filter => sub { my ($aux) = @_; my $t = $aux->{'type'}; return 0 unless (defined $t && $t ne ''); return 0 if ($physicalIntTypes{$t}); return 0 if ($t eq 'Predicted'); return 1; },
-    flags => [ { table => 'int_nodump', action => 'skip' }, { table => 'int_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'int_nodump', action => 'skip' }, { table => 'int_needsreview', action => 'in_progress' } ],
+    tag_default => $TAG_CURATABLE },
   { key => 'phenotype_variation',      datatype => 'app', atp => 'ATP:0000083', label => 'variation phenotype',
     aux => [ 'variation', 'transgene' ],
     filter => sub { my ($aux) = @_;
@@ -177,13 +206,16 @@ my @topics = (
                     return 1 if ($var ne '');
                     return 1 if ($appNeitherToVariation && $trp eq '');	# neither field filled, the catch all
                     return 0; },
-    flags => [ { table => 'app_nodump', action => 'skip' }, { table => 'app_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'app_nodump', action => 'skip' }, { table => 'app_needsreview', action => 'in_progress' } ],
+    tag_by_curator => \%phenotypeTagByCurator },
   { key => 'phenotype_overexpression', datatype => 'app', atp => 'ATP:0000084', label => 'overexpression phenotype',
     aux => [ 'transgene' ],
     filter => sub { my ($aux) = @_; my $t = $aux->{'transgene'}; return (defined $t && $t ne '') ? 1 : 0; },
-    flags => [ { table => 'app_nodump', action => 'skip' }, { table => 'app_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'app_nodump', action => 'skip' }, { table => 'app_needsreview', action => 'in_progress' } ],
+    tag_by_curator => \%phenotypeTagByCurator },
   { key => 'rnai',                     datatype => 'rna', atp => 'ATP:0000082', label => 'RNAi phenotype',
-    flags => [ { table => 'rna_nodump', action => 'skip' }, { table => 'rna_needsreview', action => 'in_progress' } ] },
+    flags => [ { table => 'rna_nodump', action => 'skip' }, { table => 'rna_needsreview', action => 'in_progress' } ],
+    tag_by_curator => \%phenotypeTagByCurator },
   { key => 'transgene',                datatype => 'trp', atp => 'ATP:0000110', label => 'transgenic allele' },
 );
 
@@ -211,7 +243,7 @@ my %appNeither;				# app entries with neither app_transgene nor app_variation
 open (OUT,     ">$outfile")     or die "Cannot create $outfile : $!";
 open (ENTRY,   ">$entryfile")   or die "Cannot create $entryfile : $!";
 open (SKIP,    ">$skipfile")    or die "Cannot create $skipfile : $!";
-print OUT   join("\t", qw( reference topic_atp topic_label curation_status_atp curation_status_label curator curator_timestamp entries entries_curated entries_in_progress )) . "\n";
+print OUT   join("\t", qw( reference topic_atp topic_label curation_status_atp curation_status_label curator curator_timestamp entries entries_curated entries_in_progress curation_tag_atp curation_tag_label )) . "\n";
 print ENTRY join("\t", qw( topic datatype joinkey reference topic_atp curation_status_atp curation_status_label flags curator curator_timestamp curator_source )) . "\n";
 print SKIP  join("\t", qw( topic datatype joinkey reference flag_table )) . "\n";
 
@@ -285,7 +317,16 @@ foreach my $topic (@topics) {			# print the ingest file in topic order
       else { $counts{$topicKey}{'references_in_progress'}++; }
     my $curatorValue     = ($byReference{$topicKey}{$reference}{'curator'})   ? $byReference{$topicKey}{$reference}{'curator'}   : '';
     my $curatorTimestamp = ($byReference{$topicKey}{$reference}{'timestamp'}) ? $byReference{$topicKey}{$reference}{'timestamp'} : '';
-    print OUT join("\t", $reference, $topic->{'atp'}, $topic->{'label'}, $status, $statusLabel{$status}, $curatorValue, $curatorTimestamp, $entries, $curated, $inProgress) . "\n"; } }
+    my $tag = '';						# curation tag, only on in progress rows of topics with a tag rule
+    if ($status eq $IN_PROGRESS && ($topic->{'tag_by_curator'} || $topic->{'tag_default'})) {
+      if ($topic->{'tag_by_curator'} && $topic->{'tag_by_curator'}{$curatorValue}) { $tag = $topic->{'tag_by_curator'}{$curatorValue}; }
+        elsif ($topic->{'tag_default'}) { $tag = $topic->{'tag_default'}; }
+      if ($tag eq $TAG_COMMUNITY)    { $counts{$topicKey}{'references_tag_community'}++; }
+        elsif ($tag eq $TAG_CURATABLE) { $counts{$topicKey}{'references_tag_curatable'}++; }
+        else { $counts{$topicKey}{'references_untagged'}++;
+               print "in progress row with no curation tag rule for its curator : $reference $topicKey curator '$curatorValue'\n"; } }
+    my $tagLabel = ($tag) ? $tagLabel{$tag} : '';
+    print OUT join("\t", $reference, $topic->{'atp'}, $topic->{'label'}, $status, $statusLabel{$status}, $curatorValue, $curatorTimestamp, $entries, $curated, $inProgress, $tag, $tagLabel) . "\n"; } }
 
 close (OUT)   or die "Cannot close $outfile : $!";
 close (ENTRY) or die "Cannot close $entryfile : $!";
@@ -446,7 +487,7 @@ sub printUnruledFlags {			# flag tables of these datatypes that no rule in this 
 
 sub printTopics {			# per topic, the tables and rules used, and the counts
   open (TOPIC, ">$topicfile") or die "Cannot create $topicfile : $!";
-  print TOPIC join("\t", qw( topic datatype topic_atp topic_label reference_table filter flag_rules entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed references_nodump_only )) . "\n";
+  print TOPIC join("\t", qw( topic datatype topic_atp topic_label reference_table filter flag_rules entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed references_nodump_only references_tag_community references_tag_curatable references_untagged )) . "\n";
   foreach my $topic (@topics) {
     my $topicKey = $topic->{'key'};
     my $field = ($topic->{'reference_field'}) ? $topic->{'reference_field'} : 'paper';
@@ -455,7 +496,7 @@ sub printTopics {			# per topic, the tables and rules used, and the counts
     my $filter = ($topic->{'filter'}) ? join(",", @{ $topic->{'aux'} }) : '';
     my @row = ( $topicKey, $topic->{'datatype'}, $topic->{'atp'}, $topic->{'label'},
                 $topic->{'datatype'} . '_' . $field, $filter, join("|", @rules) );
-    foreach my $key (qw( entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed references_nodump_only )) {
+    foreach my $key (qw( entries_considered entries_skipped entries_curated entries_in_progress entries_without_curator references references_curated references_in_progress references_mixed references_nodump_only references_tag_community references_tag_curatable references_untagged )) {
       my $value = ($counts{$topicKey}{$key}) ? $counts{$topicKey}{$key} : 0;
       push @row, $value; }
     print TOPIC join("\t", @row) . "\n"; }
@@ -463,11 +504,12 @@ sub printTopics {			# per topic, the tables and rules used, and the counts
 } # sub printTopics
 
 sub printSummary {
-  my $totalReferences = 0;  my $totalEntries = 0;  my $totalSkipped = 0;  my $totalInProgress = 0;  my $totalMixed = 0;  my $totalNodumpOnly = 0;
+  my $totalReferences = 0;  my $totalEntries = 0;  my $totalSkipped = 0;  my $totalInProgress = 0;  my $totalMixed = 0;  my $totalNodumpOnly = 0;  my $totalTagCommunity = 0;  my $totalTagCuratable = 0;  my $totalUntagged = 0;
   foreach my $topic (@topics) {
     my $topicKey = $topic->{'key'};
     foreach my $pair ( [\$totalReferences, 'references'], [\$totalEntries, 'entries_considered'], [\$totalSkipped, 'entries_skipped'],
-                       [\$totalInProgress, 'references_in_progress'], [\$totalMixed, 'references_mixed'], [\$totalNodumpOnly, 'references_nodump_only'] ) {
+                       [\$totalInProgress, 'references_in_progress'], [\$totalMixed, 'references_mixed'], [\$totalNodumpOnly, 'references_nodump_only'],
+                       [\$totalTagCommunity, 'references_tag_community'], [\$totalTagCuratable, 'references_tag_curatable'], [\$totalUntagged, 'references_untagged'] ) {
       my ($ref, $key) = @{ $pair };
       $$ref += ($counts{$topicKey}{$key}) ? $counts{$topicKey}{$key} : 0; } }
   print "run at $runTime\n";
@@ -477,6 +519,9 @@ sub printSummary {
   print "curation_status rows, one per reference per topic : $totalReferences -> $outfile\n";
   print "  of those, curation in progress : $totalInProgress\n";
   print "  of those, references where curated won over curation in progress : $totalMixed\n";
+  print "  in progress rows tagged $TAG_COMMUNITY $tagLabel{$TAG_COMMUNITY} : $totalTagCommunity\n";
+  print "  in progress rows tagged $TAG_CURATABLE $tagLabel{$TAG_CURATABLE} : $totalTagCuratable\n";
+  print "  in progress rows that should have a tag and have none : $totalUntagged\n";
   print "references with no row for a topic because all their entries for it were nodump : $totalNodumpOnly -> $nodumpOnlyfile\n";
   my $neitherCount = scalar keys %appNeither;
   my $sentTo = ($appNeitherToVariation) ? 'sent to phenotype_variation' : 'dropped';
