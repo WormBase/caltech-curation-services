@@ -24,7 +24,7 @@ def test_removed_author_gene_is_negated_by_the_curator():
         "reference_curie": CURIE, "source_method": "paper_editor_genes_curator", "topic": "ATP:0000005",
         "entity_type": "ATP:0000005", "entity": "WB:WBGene00016571", "species": ELEGANS,
         "entity_id_validation": "alliance", "negated": True, "data_novelty": "ATP:0000334",
-        "data_context": "ATP:0000325", "note": REMOVAL_NOTE, "created_by": "WBPerson1843",
+        "data_context": "ATP:0000406", "note": REMOVAL_NOTE, "created_by": "WBPerson1843",
         "date_created": REMOVED, "force_insertion": True, "updated_by": "WBPerson1843", "date_updated": REMOVED}]
 
 
