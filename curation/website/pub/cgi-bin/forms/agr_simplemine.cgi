@@ -76,6 +76,9 @@
 #
 # Download static logo image and refer to it based on  ENV{THIS_HOST_AS_BASE_URL}
 # plus relative path, so it works on prod and dev.  2024 02 29
+#
+# Keep in memory only the entered names and the lines of the genes they map to, instead of all
+# the data of the species.  An 'Any species' query took over 5 GB and hung the server.  2026 12 21
 
 # http://tazendra.caltech.edu/~azurebrd/cgi-bin/forms/agr_simplemine.cgi
 
@@ -211,89 +214,83 @@ sub populateConcise {
 } # sub populateConcise
 
 
+# Reads only what one query needs: GeneName.csv is read line by line and only the entered names
+# are kept in %geneNameToId, then each .csv file is read line by line and only the lines of the
+# genes those names map to are kept, as text.  It used to load every column of every gene of
+# the species into memory for each query, which took over 5 GB for 'Any species' and ran the
+# server out of memory.  2026 12 21
 sub populateFromFilesystem {
-  my ($species, $caseSensitiveToggle) = @_;
+  my ($species, $caseSensitiveToggle, $wantedNamesHref) = @_;
   my $files_path = $files_path_base . $species . '/';
   my (@filesfull) = <${files_path}*.csv>;		# get all .csv files for Wen.  2018 02 26
   my @files; foreach my $file (sort @filesfull) { $file =~ s/$files_path//; push @files, $file; }
-#   my ($filesHref) = @_;
-#   my (@files) = @$filesHref;
   my $errMessage;
-#   my $fullHeader = '';
-  my %dataMap;
   my %geneNameToId;
-  foreach my $file (@files) {
-#     my $dataUrl = $base_url . $file;			# to get from Athena or ftp
-#     my $data    = get $dataUrl;			# to get from Athena or ftp
-    my $filepath = $files_path . $file;			# to get from local files
-    $/ = undef;
-#     open (IN, "<$filepath") or die "Cannot open $filepath : $!";
+  my %wantedGenes;
+  foreach my $file (@files) {				# map the entered names to gene IDs
+    next unless ($file eq 'GeneName.csv');
+    my $filepath = $files_path . $file;
     open (IN, "<:encoding(UTF-8)", $filepath) or die "Cannot open $filepath : $!";	# account for utf-8 characters in source  2025 09 02
-    my $data = <IN>;
-    close (IN) or die "Cannot close $filepath : $!";
-    $/ = "\n";
-    my (@lines) = split/\n/, $data;
-    my @columns = ();
-    foreach my $i (0 .. $#lines) {
-      my $line = $lines[$i];
+    my $fileHeader = <IN>;
+    while (my $line = <IN>) {
       chomp $line;
       my ($wbgene, @rest) = split/\t/, $line;
-#       my $data = join"\t", @rest;
-      if ($i == 0) {
-#           $fullHeader .= $data; 
-          my $count = scalar(@rest);
-#           (@columns) = @rest;
-# to keep first column as data from files
-          (@columns) = split/\t/, $line;
-          $dataMap{$file}{header} = $data;
-          $dataMap{$file}{count}  = $count;
-        }
-        else {
-          if ($file eq 'GeneName.csv') {
-# if ($wbgene eq 'HGNC:100') { print qq($line<br>\n); }
-#             my $pubname = $rest[0];
-#             my $species = $rest[1];
-            my $lcwbgene = lc($wbgene);
-            foreach my $namefield (@rest) {
-              my @pubname = ();
-              if ($namefield =~ m/\|/) { (@pubname) = split/\|/, $namefield; }
-                else { push @pubname, $namefield; }
-              foreach my $pubname (@pubname) {
-                if ($pubname =~ m/<[^>]*>/) { $pubname =~ s/<[^>]*>//g; }
-                $pubname =~ s/^\s+//g;
-                $pubname =~ s/\s+$//g;
-                my $lcpubname = lc($pubname);
-                if ($caseSensitiveToggle eq 'caseSensitive') {
-                  $lcwbgene = $wbgene; $lcpubname = $pubname; }
-  # if ($lcpubname eq 'Dl');
-  # if ($wbgene eq 'HGNC:100') { print qq(PN $pubname S $species LCW $lcwbgene LCP $lcpubname<br>\n); }
-  #             $geneNameToId{$lcwbgene} = $wbgene;
-                $geneNameToId{$species}{$lcwbgene}{$wbgene}++;
-  # if ($lcpubname eq 'asic1') { print qq(LCP $lcpubname WB $wbgene E<br>\n); }
-                $geneNameToId{$species}{$lcpubname}{$wbgene}++; } } }
-
-#             foreach my $category (@rest) {
-#               my (@indNames) = split/,/, $category;
-#               foreach my $name (@indNames) {
-#                 $name =~ s/^\s+//; $name =~ s/\s+$//;
-#                 unless ($name eq 'N.A.') { 
-#                   my $lcname = lc($name);
-# #                   $geneNameToId{$species}{$lcname} = $wbgene;
-#                   $geneNameToId{$species}{$lcname}{$wbgene}++; } } }
-#           $dataMap{$file}{$wbgene} = $data; 
-
-#           my (@data) = split/\t/, $data;
-#           for my $i (0 .. $#data) {
-#             $dataMap{$columns[$i]}{$wbgene} = $data[$i]; }
-# to keep first column as data from files
-          my (@data) = split/\t/, $line;
-          for my $i (0 .. $#data) {
-            $dataMap{$columns[$i]}{$wbgene} = $data[$i]; }
-
-    } }
+      my $lcwbgene = lc($wbgene);
+      foreach my $namefield (@rest) {
+        my @pubname = ();
+        if ($namefield =~ m/\|/) { (@pubname) = split/\|/, $namefield; }
+          else { push @pubname, $namefield; }
+        foreach my $pubname (@pubname) {
+          if ($pubname =~ m/<[^>]*>/) { $pubname =~ s/<[^>]*>//g; }
+          $pubname =~ s/^\s+//g;
+          $pubname =~ s/\s+$//g;
+          my $lcpubname = lc($pubname);
+          if ($caseSensitiveToggle eq 'caseSensitive') {
+            $lcwbgene = $wbgene; $lcpubname = $pubname; }
+          if ($wantedNamesHref->{$lcwbgene}) {
+            $geneNameToId{$species}{$lcwbgene}{$wbgene}++;
+            $wantedGenes{$wbgene}++; }
+          if ($wantedNamesHref->{$lcpubname}) {
+            $geneNameToId{$species}{$lcpubname}{$wbgene}++;
+            $wantedGenes{$wbgene}++; } } }
+    } # while (my $line = <IN>)
+    close (IN) or die "Cannot close $filepath : $!";
   } # foreach my $file (@files)
-  return ($errMessage, \%dataMap, \%geneNameToId);
+
+  my @fileColumns;					# header columns of each file, by position in @files
+  my %geneRows;						# gene ID to "fileIndex\tline\n" for each of its lines, in the order they were read
+  foreach my $fileIndex (0 .. $#files) {
+    my $filepath = $files_path . $files[$fileIndex];
+    open (IN, "<:encoding(UTF-8)", $filepath) or die "Cannot open $filepath : $!";	# account for utf-8 characters in source  2025 09 02
+    my $header = <IN>;
+    if (defined $header) {				# to keep first column as data from files
+      chomp $header;
+      $fileColumns[$fileIndex] = [ split/\t/, $header ]; }
+    while (my $line = <IN>) {
+      chomp $line;
+      my ($wbgene) = split/\t/, $line;
+      next unless (defined $wbgene);
+      next unless ($wantedGenes{$wbgene});
+      $geneRows{$wbgene} .= qq($fileIndex\t$line\n);
+    } # while (my $line = <IN>)
+    close (IN) or die "Cannot close $filepath : $!";
+  } # foreach my $fileIndex (0 .. $#files)
+  return ($errMessage, \%geneRows, \@fileColumns, \%geneNameToId);
 } # sub populateFromFilesystem
+
+sub geneValues {			# column to value for one gene, from its lines in the order they were read, so a later file overrides an earlier one
+  my ($geneRows, $fileColumnsAref) = @_;
+  my %values;
+  return \%values unless (defined $geneRows);
+  foreach my $row (split/\n/, $geneRows) {
+    my ($fileIndex, $line) = split/\t/, $row, 2;
+    my @columns = @{ $fileColumnsAref->[$fileIndex] };
+    my (@data) = split/\t/, $line;
+    for my $i (0 .. $#data) {
+      $values{$columns[$i]} = $data[$i]; }
+  } # foreach my $row (split/\n/, $geneRows)
+  return \%values;
+} # sub geneValues
 
 sub queryList {
   my ($geneInput) = @_;					# gene list from form textarea or uploaded file
@@ -333,8 +330,16 @@ sub queryList {
 #   my $geneNameToIdHashref = &populateGeneMap();
 #   my %geneNameToId        = %$geneNameToIdHashref;
 #   my ($errMessage, $dataMapHashref, $geneNameToIdHashref) = &populateFromFilesystem(\@files);
-  my ($errMessage, $dataMapHashref, $geneNameToIdHashref) = &populateFromFilesystem($species, $caseSensitiveToggle);
-  my %dataMap          = %$dataMapHashref;
+#   my ($errMessage, $dataMapHashref, $geneNameToIdHashref) = &populateFromFilesystem($species, $caseSensitiveToggle);
+  my (@genes) = split/\n+/, $geneInput;
+  my %wantedNames;					# the entered names, as they are looked up below
+  foreach my $geneEntered (@genes) {
+    my $name = $geneEntered;
+    if ($name =~ m/\s+$/) { $name =~ s/\s+$//; }
+    my ($gene) = lc($name);
+    if ($caseSensitiveToggle eq 'caseSensitive') { $gene = $name; }
+    $wantedNames{$gene}++; }
+  my ($errMessage, $geneRowsHref, $fileColumnsAref, $geneNameToIdHashref) = &populateFromFilesystem($species, $caseSensitiveToggle, \%wantedNames);
   my %geneNameToId     = %$geneNameToIdHashref;
 # for concise description, removed 2018 10 02
 #   ($var, my $concisedescriptionFlag)        = &getHtmlVar($query, "Concise Description");
@@ -350,12 +355,25 @@ sub queryList {
 #   if ($concisedescriptionFlag) {
 #     push @headers, "Concise";
 #     $dataHeader .= "\t$dataMap{Concise}{header}"; }
-  $output .= qq($dataHeader\n);
+# Lines are converted to html as they are added, instead of converting copies of the whole output
+# at the end: 'all genes in this species' for 'Any species' is about 1 GB of html.  2026 12 21
+  my $tableCell = qq(</td><td style="max-width:50ch; vertical-align: top">);
+  my $tableRow  = qq(</td></tr>\n<tr><td style="max-width:50ch; vertical-align: top">);
+  my $addOutput = sub {
+    my ($text) = @_;
+    if ($outputFormat eq 'html') {
+      $text =~ s|\t|$tableCell|g;
+      $text =~ s|\n|$tableRow|g; }
+    $output .= $text; };
+  if ($outputFormat eq 'html') {
+      $versionInfo =~ s|\n|<br/>|g;
+      $output = qq($versionInfo<table border="1"><tr><td style="max-width:50ch;">); }
+    else { $output = $versionInfo; }
+  &$addOutput(qq($dataHeader\n));
   
 # UNDO to remove some characters. 
 #   if ($geneInput =~ m/[^\w\d\.\-\(\)\/]/) { $geneInput =~ s/[^\w\d\.\-\(\)\/]+/ /g; }
 #   my (@genes) = split/\s+/, $geneInput;
-  my (@genes) = split/\n+/, $geneInput;
   my %alreadyEntered;
   foreach my $geneEntered (@genes) {
     if ($geneEntered =~ m/\s+$/) { $geneEntered =~ s/\s+$//; }
@@ -371,37 +389,34 @@ sub queryList {
         my $count = 0; my $thisEntry;
         foreach my $geneId (sort keys %{ $geneNameToId{$species}{$gene} }) {
           $geneData = ''; $count++;
+          my $geneValues = &geneValues($$geneRowsHref{$geneId}, $fileColumnsAref);
           foreach my $header (@headers) {
-            if ($dataMap{$header}{$geneId}) {
-                $geneData .= "\t$dataMap{$header}{$geneId}"; }
+            if ($$geneValues{$header}) {
+                $geneData .= "\t$$geneValues{$header}"; }
               else {
                 $geneData .= "\tN.A."; }
           } # foreach my $header (@headers)
           $thisEntry .= qq(${geneEntered}$geneData\n);
         } # foreach my $geneId (sort keys %{ $geneNameToId{$species}{$gene} })
-        if ($count == 1) { $output .= $thisEntry; }
+        if ($count == 1) { &$addOutput($thisEntry); }
           else { 
-            $output .= qq($geneEntered\tMultiple entries : $count\n);
+            &$addOutput(qq($geneEntered\tMultiple entries : $count\n));
             unless ($alreadyEntered{$gene}) {			# Chris doesn't want duplicate entries that have multiple genes to show up duplicate times at the bottom
               $additionalOutput .= qq($thisEntry); } }
       }
       else {
         $geneData = "not found";
-        $output .= qq($geneEntered\t$geneData\n); }
+        &$addOutput(qq($geneEntered\t$geneData\n)); }
     $alreadyEntered{$gene}++;
 #     $output .= qq($geneEntered\t$geneData\n);
   } # foreach my $gene (@genes)
   if ($additionalOutput) { 
-    $output .= "Multiple Output Below\n";
-    $output .= $additionalOutput; }
-  if ($output =~ m/\n$/) { $output =~ s/\n$//; }
-  if ($outputFormat eq 'html') {
-    $versionInfo =~ s|\n|<br/>|g; 
-    $output =~ s|\t|</td><td style="max-width:50ch; vertical-align: top">|g;
-    $output =~ s|\n|</td></tr>\n<tr><td style="max-width:50ch; vertical-align: top">|g;
-    $output = qq(<table border="1"><tr><td style="max-width:50ch;">$output</td></tr></table>); }
-  $output = $versionInfo . $output;
-  print qq($output);
+    &$addOutput("Multiple Output Below\n");
+    &$addOutput($additionalOutput); }
+  my $lastNewline = ($outputFormat eq 'html') ? $tableRow : "\n";	# drop the newline after the last line
+  if (substr($output, -length($lastNewline)) eq $lastNewline) { substr($output, -length($lastNewline)) = ''; }
+  if ($outputFormat eq 'html') { $output .= qq(</td></tr></table>); }
+  print $output;
   if ($outputFormat eq 'html') { print $htmlfooter; }
 } # sub queryList
 
