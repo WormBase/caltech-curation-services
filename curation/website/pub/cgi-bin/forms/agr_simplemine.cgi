@@ -100,6 +100,7 @@ use LWP::UserAgent;		# for variation_nameserver file
 use LWP::Simple;		# for simple gets
 use DBI;
 use Tie::IxHash;
+use Fcntl qw(:flock);		# for the large query slots
 
 use Dotenv -load => '/usr/lib/.env';
 
@@ -124,6 +125,15 @@ my $files_path_base = $ENV{CALTECH_CURATION_FILES_INTERNAL_PATH} . '/pub/wen/agr
 # my (@filesfull) = <${files_path}/*.csv>;		# get all .csv files for Wen.  2018 02 26
 # my @files; foreach my $file (sort @filesfull) { $file =~ s/$files_path\///; push @files, $file; }
 # my @files = qw( WBGeneName.csv RNAiAllelePheno.csv GeneTissueLifeStage.csv GeneDiseaseHumanOrtholog.csv GeneReference.csv GeneAllele.csv );
+
+# At most $heavySlots large queries (more than $heavyNames names, e.g. 'all genes in this species')
+# run at once.  Another one waits up to $slotWaitSeconds seconds for a free slot, then gets a
+# 'busy' page.  'All genes' for 'Any species' takes over 1 GB, so several at once could run the
+# server out of memory.  2026 12 21
+my $heavyNames      = 20000;
+my $heavySlots      = 2;
+my $slotWaitSeconds = 30;
+my $slotHandle;					# the lock held on a slot, released when the script exits
 
 &process();                     # see if anything clicked
 
@@ -292,8 +302,25 @@ sub geneValues {			# column to value for one gene, from its lines in the order t
   return \%values;
 } # sub geneValues
 
+sub takeHeavySlot {				# lock one of the $heavySlots slot files, waiting up to $slotWaitSeconds seconds
+  foreach my $second (0 .. $slotWaitSeconds) {
+    foreach my $slot (1 .. $heavySlots) {
+      my $slotFile = '/tmp/agr_simplemine_heavy_slot.' . $slot;
+      open (my $fh, '>>', $slotFile) or next;
+      if (flock($fh, LOCK_EX | LOCK_NB)) { $slotHandle = $fh; return 1; }
+      close ($fh); }
+    if ($second < $slotWaitSeconds) { sleep 1; } }
+  return 0;
+} # sub takeHeavySlot
+
 sub queryList {
   my ($geneInput) = @_;					# gene list from form textarea or uploaded file
+  my $nameCount = (defined $geneInput) ? ($geneInput =~ tr/\n//) : 0;
+  if ( ($nameCount > $heavyNames) && !(&takeHeavySlot()) ) {
+    print "Status: 503 Service Unavailable\nRetry-After: 60\nContent-type: text/html\n\n";
+    my ($htmlheader, $htmlfooter) = &agrNew($htmltitle);
+    print qq($htmlheader\nSimpleMine is busy with other large queries.  Please try again in a minute.<br/>\n$htmlfooter);
+    return; }
 #   print "Content-type: text/html\n\n";
   my ($var, $outputFormat)         = &getHtmlVar($query, 'outputFormat');
   ($var, my $caseSensitiveToggle)  = &getHtmlVar($query, 'caseSensitiveToggle');
