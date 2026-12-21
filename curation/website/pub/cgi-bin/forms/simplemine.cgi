@@ -49,6 +49,10 @@
 # can pass inputs for species and genes, like
 # http://mangolassi.caltech.edu/~azurebrd/cgi-bin/forms/simplemine.cgi?geneInput=blah&species=mix
 # 2020 07 13
+#
+# Keep in memory only the entered names and the lines of the genes they map to, instead of all
+# the data of the species, like agr_simplemine.cgi.  Limit concurrent large queries, sharing the
+# slots of agr_simplemine.cgi.  2026 12 21
 
 # http://tazendra.caltech.edu/~azurebrd/cgi-bin/forms/simplemine.cgi
 
@@ -71,6 +75,7 @@ use LWP::UserAgent;		# for variation_nameserver file
 use LWP::Simple;		# for simple gets
 use DBI;
 use Tie::IxHash;
+use Fcntl qw(:flock);		# for the large query slots
 
 use Dotenv -load => '/usr/lib/.env';
 
@@ -94,6 +99,15 @@ my $files_path_base = $ENV{CALTECH_CURATION_FILES_INTERNAL_PATH} . '/pub/wen/sim
 my (@filesfull) = <${files_path}/*.csv>;		# get all .csv files for Wen.  2018 02 26
 my @files; foreach my $file (sort @filesfull) { $file =~ s/$files_path\///; push @files, $file; }
 # my @files = qw( WBGeneName.csv RNAiAllelePheno.csv GeneTissueLifeStage.csv GeneDiseaseHumanOrtholog.csv GeneReference.csv GeneAllele.csv );
+
+# At most $heavySlots large queries (more than $heavyNames names, e.g. 'all genes in this species')
+# run at once.  Another one waits up to $slotWaitSeconds seconds for a free slot, then gets a
+# 'busy' page.  The slot files are the ones agr_simplemine.cgi uses, so the two forms share the
+# same slots: both run on the same server.  2026 12 21
+my $heavyNames      = 20000;
+my $heavySlots      = 2;
+my $slotWaitSeconds = 30;
+my $slotHandle;					# the lock held on a slot, released when the script exits
 
 &process();                     # see if anything clicked
 
@@ -176,74 +190,102 @@ sub populateConcise {
 } # sub populateConcise
 
 
+# Reads only what one query needs: GeneName.csv is read line by line and only the entered names
+# are kept in %geneNameToId, then each .csv file is read line by line and only the lines of the
+# genes those names map to are kept, as text.  It used to load every column of every gene of
+# the species into memory for each query, like agr_simplemine.cgi, which took over 5 GB there
+# for 'Any species' and ran the server out of memory.  2026 12 21
 sub populateFromAthena {
-#   my ($filesHref) = @_;
-#   my (@files) = @$filesHref;
-
-  my ($species, $caseSensitiveToggle) = @_;
+  my ($species, $caseSensitiveToggle, $wantedNamesHref) = @_;
   my $files_path = $files_path_base . $species . '/';
   my (@filesfull) = <${files_path}*.csv>;               # get all .csv files for Wen.  2018 02 26
   my @files; foreach my $file (sort @filesfull) { $file =~ s/$files_path//; push @files, $file; }
   my $errMessage;
-  my %dataMap;
   my %geneNameToId;
+  my %wantedGenes;
 
-  foreach my $file (@files) {
-#     my $dataUrl = $base_url . $file;			# to get from Athena or ftp
-#     my $data    = get $dataUrl;			# to get from Athena or ftp
+  foreach my $file (@files) {				# map the entered names to gene IDs
+    next unless ($file eq 'GeneName.csv');
     my $filepath = $files_path . $file;			# to get from local files
-    $/ = undef;
     open (IN, "<$filepath") or die "Cannot open $filepath : $!";
-    my $data = <IN>;
-    close (IN) or die "Cannot close $filepath : $!";
-    $/ = "\n";
-    my (@lines) = split/\n/, $data;
-    my @columns = ();
-    foreach my $i (0 .. $#lines) {
-      my $line = $lines[$i];
+    my $fileHeader = <IN>;
+    while (my $line = <IN>) {
       chomp $line;
       my ($wbgene, @rest) = split/\t/, $line;
-#       my $data = join"\t", @rest;
-      if ($i == 0) {
-#           $fullHeader .= $data; 
-          my $count = scalar(@rest);
-#           (@columns) = @rest;
-# to keep first column as data from files
-          (@columns) = split/\t/, $line;
-          $dataMap{$file}{header} = $data;
-          $dataMap{$file}{count}  = $count;
-        }
-        else {
-#           if ($file eq 'WBGeneName.csv') {
-          if ($file eq 'GeneName.csv') {
-            my $lcwbgene = lc($wbgene);
-#             $geneNameToId{$lcwbgene} = $wbgene;
-            $geneNameToId{$lcwbgene}{$wbgene}++;
-            foreach my $category (@rest) {
-              my (@indNames) = split/,/, $category;
-              foreach my $name (@indNames) {
-                $name =~ s/^\s+//; $name =~ s/\s+$//;
-                unless ($name eq 'N.A.') { 
-                  my $lcname = lc($name);
-#                   $geneNameToId{$lcname} = $wbgene;
-                  $geneNameToId{$lcname}{$wbgene}++; } } } }
-#           $dataMap{$file}{$wbgene} = $data; 
-
-#           my (@data) = split/\t/, $data;
-#           for my $i (0 .. $#data) {
-#             $dataMap{$columns[$i]}{$wbgene} = $data[$i]; }
-# to keep first column as data from files
-          my (@data) = split/\t/, $line;
-          for my $i (0 .. $#data) {
-            $dataMap{$columns[$i]}{$wbgene} = $data[$i]; }
-
-    } }
+      next unless (defined $wbgene);
+      my $lcwbgene = lc($wbgene);
+      if ($wantedNamesHref->{$lcwbgene}) {
+        $geneNameToId{$lcwbgene}{$wbgene}++;
+        $wantedGenes{$wbgene}++; }
+      foreach my $category (@rest) {
+        my (@indNames) = split/,/, $category;
+        foreach my $name (@indNames) {
+          $name =~ s/^\s+//; $name =~ s/\s+$//;
+          unless ($name eq 'N.A.') {
+            my $lcname = lc($name);
+            if ($wantedNamesHref->{$lcname}) {
+              $geneNameToId{$lcname}{$wbgene}++;
+              $wantedGenes{$wbgene}++; } } } }
+    } # while (my $line = <IN>)
+    close (IN) or die "Cannot close $filepath : $!";
   } # foreach my $file (@files)
-  return ($errMessage, \%dataMap, \%geneNameToId);
+
+  my @fileColumns;					# header columns of each file, by position in @files
+  my %geneRows;						# gene ID to "fileIndex\tline\n" for each of its lines, in the order they were read
+  foreach my $fileIndex (0 .. $#files) {
+    my $filepath = $files_path . $files[$fileIndex];	# to get from local files
+    open (IN, "<$filepath") or die "Cannot open $filepath : $!";
+    my $header = <IN>;
+    if (defined $header) {				# to keep first column as data from files
+      chomp $header;
+      $fileColumns[$fileIndex] = [ split/\t/, $header ]; }
+    while (my $line = <IN>) {
+      chomp $line;
+      my ($wbgene) = split/\t/, $line;
+      next unless (defined $wbgene);
+      next unless ($wantedGenes{$wbgene});
+      $geneRows{$wbgene} .= qq($fileIndex\t$line\n);
+    } # while (my $line = <IN>)
+    close (IN) or die "Cannot close $filepath : $!";
+  } # foreach my $fileIndex (0 .. $#files)
+  return ($errMessage, \%geneRows, \@fileColumns, \%geneNameToId);
 } # sub populateFromAthena
+
+sub geneValues {			# column to value for one gene, from its lines in the order they were read, so a later file overrides an earlier one
+  my ($geneRows, $fileColumnsAref) = @_;
+  my %values;
+  return \%values unless (defined $geneRows);
+  foreach my $row (split/\n/, $geneRows) {
+    my ($fileIndex, $line) = split/\t/, $row, 2;
+    my @columns = @{ $fileColumnsAref->[$fileIndex] };
+    my (@data) = split/\t/, $line;
+    for my $i (0 .. $#data) {
+      $values{$columns[$i]} = $data[$i]; }
+  } # foreach my $row (split/\n/, $geneRows)
+  return \%values;
+} # sub geneValues
+
+sub takeHeavySlot {				# lock one of the $heavySlots slot files, waiting up to $slotWaitSeconds seconds
+  foreach my $second (0 .. $slotWaitSeconds) {
+    foreach my $slot (1 .. $heavySlots) {
+      my $slotFile = '/tmp/agr_simplemine_heavy_slot.' . $slot;	# shared with agr_simplemine.cgi
+      open (my $fh, '>>', $slotFile) or next;
+      if (flock($fh, LOCK_EX | LOCK_NB)) { $slotHandle = $fh; return 1; }
+      close ($fh); }
+    if ($second < $slotWaitSeconds) { sleep 1; } }
+  return 0;
+} # sub takeHeavySlot
 
 sub queryList {
   my ($geneInput) = @_;					# gene list from form textarea or uploaded file
+  if (!defined $geneInput) { $geneInput = ''; }
+  if ($geneInput =~ m/[^\w\d\.\-\(\)\/]/) { $geneInput =~ s/[^\w\d\.\-\(\)\/]+/ /g; }
+  my (@genes) = split/\s+/, $geneInput;
+  if ( (scalar(@genes) > $heavyNames) && !(&takeHeavySlot()) ) {
+    print "Status: 503 Service Unavailable\nRetry-After: 60\nContent-type: text/html\n\n";
+    my ($htmlheader, $htmlfooter) = &cshlNew('Simple Mine');
+    print qq($htmlheader\nSimpleMine is busy with other large queries.  Please try again in a minute.<br/>\n$htmlfooter);
+    return; }
 #   print "Content-type: text/html\n\n";
   my ($var, $outputFormat)         = &getHtmlVar($query, 'outputFormat');
   ($var, my $caseSensitiveToggle)  = &getHtmlVar($query, 'caseSensitiveToggle');
@@ -271,9 +313,10 @@ sub queryList {
 #   my $geneNameToIdHashref = &populateGeneMap();
 #   my %geneNameToId        = %$geneNameToIdHashref;
 #   my ($errMessage, $dataMapHashref, $geneNameToIdHashref) = &populateFromAthena(\@files);
-  my ($errMessage, $dataMapHashref, $geneNameToIdHashref) = &populateFromAthena($species, $caseSensitiveToggle);
-
-  my %dataMap          = %$dataMapHashref;
+#   my ($errMessage, $dataMapHashref, $geneNameToIdHashref) = &populateFromAthena($species, $caseSensitiveToggle);
+  my %wantedNames;					# the entered names, as they are looked up below
+  foreach my $geneEntered (@genes) { $wantedNames{lc($geneEntered)}++; }
+  my ($errMessage, $geneRowsHref, $fileColumnsAref, $geneNameToIdHashref) = &populateFromAthena($species, $caseSensitiveToggle, \%wantedNames);
   my %geneNameToId     = %$geneNameToIdHashref;
 # for concise description, removed 2018 10 02
 #   ($var, my $concisedescriptionFlag)        = &getHtmlVar($query, "Concise Description");
@@ -289,10 +332,20 @@ sub queryList {
 #   if ($concisedescriptionFlag) {
 #     push @headers, "Concise";
 #     $dataHeader .= "\t$dataMap{Concise}{header}"; }
-  $output .= qq($dataHeader\n);
-  
-  if ($geneInput =~ m/[^\w\d\.\-\(\)\/]/) { $geneInput =~ s/[^\w\d\.\-\(\)\/]+/ /g; }
-  my (@genes) = split/\s+/, $geneInput;
+# Lines are converted to html as they are added, instead of converting copies of the whole output
+# at the end, as agr_simplemine.cgi does.  2026 12 21
+  my $tableCell = qq(</td><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">);
+  my $tableRow  = qq(</td></tr>\n<tr><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">);
+  my $addOutput = sub {
+    my ($text) = @_;
+    if ($outputFormat eq 'html') {
+      $text =~ s|\t|$tableCell|g;
+      $text =~ s|\n|$tableRow|g; }
+    $output .= $text; };
+  if ($outputFormat eq 'html') {
+    $output = qq(<table border="1"><tr><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">); }
+  &$addOutput(qq($dataHeader\n));
+
   my %alreadyEntered;
   foreach my $geneEntered (@genes) {
     my ($gene) = lc($geneEntered);
@@ -304,35 +357,34 @@ sub queryList {
         my $count = 0; my $thisEntry;
         foreach my $geneId (sort keys %{ $geneNameToId{$gene} }) {
           $geneData = ''; $count++;
+          my $geneValues = &geneValues($$geneRowsHref{$geneId}, $fileColumnsAref);
           foreach my $header (@headers) {
-            if ($dataMap{$header}{$geneId}) {
-                $geneData .= "\t$dataMap{$header}{$geneId}"; }
+            if ($$geneValues{$header}) {
+                $geneData .= "\t$$geneValues{$header}"; }
               else {
                 $geneData .= "\tN.A."; }
           } # foreach my $header (@files, "Concise")
           $thisEntry .= qq(${geneEntered}$geneData\n);
         } # foreach my $geneId (sort keys %{ $geneNameToId{$gene} })
-        if ($count == 1) { $output .= $thisEntry; }
+        if ($count == 1) { &$addOutput($thisEntry); }
           else { 
-            $output .= qq($geneEntered\tMultiple entries : $count\n);
+            &$addOutput(qq($geneEntered\tMultiple entries : $count\n));
             unless ($alreadyEntered{$gene}) {			# Chris doesn't want duplicate entries that have multiple genes to show up duplicate times at the bottom
               $additionalOutput .= qq($thisEntry); } }
       }
       else {
         $geneData = "not found";
-        $output .= qq($geneEntered\t$geneData\n); }
+        &$addOutput(qq($geneEntered\t$geneData\n)); }
     $alreadyEntered{$gene}++;
 #     $output .= qq($geneEntered\t$geneData\n);
   } # foreach my $gene (@genes)
   if ($additionalOutput) { 
-    $output .= "Multiple Output Below\n";
-    $output .= $additionalOutput; }
-  if ($output =~ m/\n$/) { $output =~ s/\n$//; }
-  if ($outputFormat eq 'html') {
-    $output =~ s|\t|</td><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">|g;
-    $output =~ s|\n|</td></tr>\n<tr><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">|g;
-    $output = qq(<table border="1"><tr><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">$output</td></tr></table>); }
-  print qq($output);
+    &$addOutput("Multiple Output Below\n");
+    &$addOutput($additionalOutput); }
+  my $lastNewline = ($outputFormat eq 'html') ? $tableRow : "\n";	# drop the newline after the last line
+  if (substr($output, -length($lastNewline)) eq $lastNewline) { substr($output, -length($lastNewline)) = ''; }
+  if ($outputFormat eq 'html') { $output .= qq(</td></tr></table>); }
+  print $output;
 } # sub queryList
 
 sub frontPage {
