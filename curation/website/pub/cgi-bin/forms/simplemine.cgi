@@ -333,15 +333,23 @@ sub queryList {
 #     push @headers, "Concise";
 #     $dataHeader .= "\t$dataMap{Concise}{header}"; }
 # Lines are converted to html as they are added, instead of converting copies of the whole output
-# at the end, as agr_simplemine.cgi does.  2026 12 21
+# at the end, as agr_simplemine.cgi does.  The output is printed in pieces of about 1 MB, keeping
+# back the last row separator so the one after the last line can still be dropped: 'all genes in
+# this species' for 'Any species' is about 800 MB of html.  The files are read and printed as
+# bytes, so printing in pieces gives the same bytes.  2026 12 21
   my $tableCell = qq(</td><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">);
   my $tableRow  = qq(</td></tr>\n<tr><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">);
+  my $lastNewline = ($outputFormat eq 'html') ? $tableRow : "\n";
   my $addOutput = sub {
     my ($text) = @_;
     if ($outputFormat eq 'html') {
       $text =~ s|\t|$tableCell|g;
       $text =~ s|\n|$tableRow|g; }
-    $output .= $text; };
+    $output .= $text;
+    if (length($output) > 1048576) {
+      my $keep = length($lastNewline);
+      print substr($output, 0, length($output) - $keep);
+      $output = substr($output, -$keep); } };
   if ($outputFormat eq 'html') {
     $output = qq(<table border="1"><tr><td style="max-width:50ch; vertical-align: top; overflow-wrap: break-word">); }
   &$addOutput(qq($dataHeader\n));
@@ -381,7 +389,7 @@ sub queryList {
   if ($additionalOutput) { 
     &$addOutput("Multiple Output Below\n");
     &$addOutput($additionalOutput); }
-  my $lastNewline = ($outputFormat eq 'html') ? $tableRow : "\n";	# drop the newline after the last line
+  # drop the newline after the last line
   if (substr($output, -length($lastNewline)) eq $lastNewline) { substr($output, -length($lastNewline)) = ''; }
   if ($outputFormat eq 'html') { $output .= qq(</td></tr></table>); }
   print $output;
